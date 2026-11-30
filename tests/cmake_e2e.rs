@@ -1,5 +1,5 @@
-//! End-to-end tests against a real CMake + Ninja build.
-//! Skipped (with a message) when cmake or ninja is not installed.
+//! End-to-end tests against real CMake builds, with Ninja and with Make.
+//! Skipped (with a message) when cmake, ninja or make is not installed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,12 +40,24 @@ struct Project {
     _tmp: tempfile::TempDir,
     src: PathBuf,
     build: PathBuf,
+    make: bool,
 }
 
 impl Project {
+    /// A Ninja build, with extra compile flags (which also switch to clang).
     fn new(extra_flags: &str) -> Option<Project> {
-        if !have("cmake") || !have("ninja") {
-            eprintln!("skipping: cmake and ninja are required");
+        Project::create(false, extra_flags)
+    }
+
+    /// A Make build that records build times with `buildwhy record`.
+    fn with_make() -> Option<Project> {
+        Project::create(true, "")
+    }
+
+    fn create(make: bool, extra_flags: &str) -> Option<Project> {
+        let tool = if make { "make" } else { "ninja" };
+        if !have("cmake") || !have(tool) {
+            eprintln!("skipping: cmake and {tool} are required");
             return None;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -88,7 +100,17 @@ impl Project {
         .unwrap();
         let build = src.join("build");
         let mut c = Command::new("cmake");
-        c.args(["-G", "Ninja", "-S"]).arg(&src).arg("-B").arg(&build);
+        c.arg("-S").arg(&src).arg("-B").arg(&build);
+        if make {
+            let launcher = format!(
+                "-DCMAKE_CXX_COMPILER_LAUNCHER={};record",
+                env!("CARGO_BIN_EXE_buildwhy")
+            );
+            let linker = launcher.replace("COMPILER", "LINKER");
+            c.args(["-G", "Unix Makefiles", &launcher, &linker]);
+        } else {
+            c.args(["-G", "Ninja"]);
+        }
         if !extra_flags.is_empty() {
             c.arg(format!("-DCMAKE_CXX_FLAGS={extra_flags}"));
             c.env("CXX", "clang++");
@@ -98,13 +120,15 @@ impl Project {
             _tmp: tmp,
             src,
             build,
+            make,
         };
-        p.ninja();
+        p.build();
         Some(p)
     }
 
-    fn ninja(&self) {
-        sh(Command::new("ninja").arg("-C").arg(&self.build));
+    fn build(&self) {
+        let tool = if self.make { "make" } else { "ninja" };
+        sh(Command::new(tool).arg("-C").arg(&self.build));
     }
 
     fn b(&self) -> String {
@@ -176,7 +200,7 @@ fn deleted_object_and_cmake_rerun() {
     let r = json(&["why", "-C", &p.b(), "--format", "json"]);
     assert_eq!(r["causes"][0]["kind"], "output_missing", "{r:#}");
 
-    p.ninja();
+    p.build();
     p.touch("CMakeLists.txt");
     let r = json(&["why", "-C", &p.b(), "--format", "json"]);
     assert_eq!(r["cmake_rerun_because"], "CMakeLists.txt", "{r:#}");
@@ -265,4 +289,100 @@ fn explain_log_from_file_and_bad_dir() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("no build.ninja"));
+}
+
+#[test]
+fn make_header_change_is_grouped_into_one_cause() {
+    let Some(p) = Project::with_make() else { return };
+    assert!(buildwhy(&["why", "-C", &p.b()]).contains("up to date"));
+
+    p.touch("src/common.h");
+    let r = json(&["why", "-C", &p.b(), "--format", "json"]);
+    let causes = r["causes"].as_array().unwrap();
+    assert_eq!(causes.len(), 1, "{r:#}");
+    assert_eq!(causes[0]["subject"], "src/common.h");
+    assert_eq!(causes[0]["file_kind"], "header");
+    assert_eq!(causes[0]["outputs"].as_array().unwrap().len(), 3);
+    assert!(causes[0]["est_ms"].as_u64().unwrap() > 0, "{r:#}");
+    let downstream = r["downstream"].as_array().unwrap();
+    assert!(downstream.iter().any(|d| d == "libcore.a"), "{r:#}");
+    assert!(downstream.iter().any(|d| d == "app"), "{r:#}");
+
+    // Only what `make core` would build.
+    let r = json(&["why", "core", "-C", &p.b(), "--format", "json"]);
+    assert_eq!(r["total_steps"], 3, "{r:#}");
+}
+
+#[test]
+fn make_option_change_and_missing_output() {
+    let Some(p) = Project::with_make() else { return };
+    sh(Command::new("cmake").arg("-DDEMO_FLAG=ON").arg(&p.build));
+    let r = json(&["why", "-C", &p.b(), "--format", "json"]);
+    let causes = r["causes"].as_array().unwrap();
+    assert_eq!(causes.len(), 1, "{r:#}");
+    assert_eq!(causes[0]["kind"], "command_changed");
+    assert_eq!(causes[0]["targets"][0]["target"], "core");
+    assert_eq!(causes[0]["outputs"].as_array().unwrap().len(), 2);
+
+    p.build();
+    fs::remove_file(p.build.join("CMakeFiles/app.dir/src/main.cpp.o")).unwrap();
+    let r = json(&["why", "-C", &p.b(), "--format", "json"]);
+    assert_eq!(r["causes"][0]["kind"], "output_missing", "{r:#}");
+
+    p.build();
+    p.touch("CMakeLists.txt");
+    let r = json(&["why", "-C", &p.b(), "--format", "json"]);
+    assert_eq!(r["cmake_rerun_because"], "CMakeLists.txt", "{r:#}");
+}
+
+#[test]
+fn make_time_and_headers() {
+    let Some(p) = Project::with_make() else { return };
+    let t = json(&["time", "-C", &p.b(), "--format", "json"]);
+    // Three compiles and the link of app. Archives aren't recorded.
+    assert_eq!(t["steps"], 4, "{t:#}");
+    assert!(
+        t["slowest"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["output"] == "app")
+    );
+
+    let h = json(&["headers", "-C", &p.b(), "--format", "json"]);
+    let touch = h["costly_to_touch"].as_array().unwrap();
+    assert_eq!(touch[0]["path"], "src/common.h", "{h:#}");
+    assert_eq!(touch[0]["includers"], 3);
+    assert_eq!(h["has_timing"], true);
+
+    // A second build adds a second run; `time` looks at the newest one.
+    p.touch("src/only_b.h");
+    p.build();
+    let t = json(&["time", "-C", &p.b(), "--format", "json"]);
+    assert_eq!(t["runs_in_log"], 2, "{t:#}");
+    // b.cpp.o, and usually the link of app. Make 3.81 on macOS compares
+    // whole seconds, so it can skip the relink in a fast test.
+    let slowest = t["slowest"].as_array().unwrap();
+    assert!(
+        slowest
+            .iter()
+            .any(|s| s["output"] == "CMakeFiles/core.dir/src/b.cpp.o"),
+        "{t:#}"
+    );
+    assert!(t["steps"].as_u64().unwrap() <= 2, "{t:#}");
+}
+
+#[test]
+fn record_passes_exit_code_through() {
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_buildwhy"))
+            .arg("record")
+            .args(args)
+            .status()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(run(&["sh", "-c", "exit 3"]), Some(3));
+    assert_eq!(run(&["true", "-o", "x"]), Some(0));
+    assert_eq!(run(&["/nonexistent/compiler"]), Some(127));
 }

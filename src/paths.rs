@@ -107,15 +107,6 @@ fn is_system_prefix(p: &Path) -> bool {
     PREFIXES.iter().any(|pre| s.starts_with(pre)) || s.contains("Program Files")
 }
 
-/// Read `CMAKE_HOME_DIRECTORY` from `CMakeCache.txt` in the build dir.
-pub fn cmake_source_dir(build_dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(build_dir.join("CMakeCache.txt")).ok()?;
-    text.lines().find_map(|l| {
-        l.strip_prefix("CMAKE_HOME_DIRECTORY:INTERNAL=")
-            .map(|v| clean(Path::new(v.trim())))
-    })
-}
-
 /// What kind of step produced an output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "lowercase")]

@@ -1,20 +1,7 @@
 //! Running ninja.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-
-/// `dir` itself if it has a build.ninja, otherwise `dir/build`.
-pub fn find_build_dir(dir: &Path) -> Result<PathBuf, String> {
-    for candidate in [dir.to_path_buf(), dir.join("build")] {
-        if candidate.join("build.ninja").is_file() {
-            return std::fs::canonicalize(&candidate).map_err(|e| format!("{}: {e}", candidate.display()));
-        }
-    }
-    Err(format!(
-        "no build.ninja in {}. Point -C at a build directory configured with `cmake -G Ninja`.",
-        dir.display()
-    ))
-}
 
 /// Dry run with `-d explain`. Builds nothing and doesn't touch .ninja_log.
 /// Returns ninja's combined output.

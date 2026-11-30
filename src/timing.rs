@@ -1,10 +1,10 @@
-//! `buildwhy time`: where the last build spent its time, from .ninja_log.
+//! `buildwhy time`: where the last build spent its time.
 
 use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::ninja_log::{NinjaLog, Step, group_steps};
+use crate::build_log::{BuildLog, Step, group_steps};
 use crate::paths::{self, StepKind};
 use crate::render::{Block, fmt_ms, plural, table};
 
@@ -39,9 +39,9 @@ pub struct TimeReport {
     pub findings: Vec<String>,
 }
 
-pub fn analyze(log: &NinjaLog, top: usize) -> TimeReport {
+pub fn analyze(log: &BuildLog, top: usize) -> TimeReport {
     let runs = log.runs();
-    // A run that only regenerated build.ninja isn't interesting. Use the
+    // A run that only regenerated the build files isn't interesting. Use the
     // newest run that compiled or linked something.
     let chosen = runs
         .iter()
@@ -175,9 +175,7 @@ fn findings(
 pub fn to_blocks(r: &TimeReport) -> Vec<Block> {
     let mut blocks = vec![Block::Heading("Where did the last build's time go?".into())];
     if r.steps == 0 {
-        blocks.push(Block::Para(
-            "There are no finished steps in .ninja_log yet.".into(),
-        ));
+        blocks.push(Block::Para("There are no finished steps in the log yet.".into()));
         return blocks;
     }
     blocks.push(Block::Para(format!(
@@ -242,7 +240,7 @@ mod tests {
 
     #[test]
     fn summarises_last_run() {
-        let log = NinjaLog::parse(
+        let log = crate::ninja_log::parse(
             "# ninja log v5\n\
              0\t300\t1\tCMakeFiles/core.dir/src/a.cpp.o\th1\n\
              0\t310\t1\tCMakeFiles/app.dir/src/main.cpp.o\th3\n\
@@ -263,7 +261,7 @@ mod tests {
 
     #[test]
     fn skips_cmake_only_run() {
-        let log = NinjaLog::parse(
+        let log = crate::ninja_log::parse(
             "# ninja log v5\n\
              0\t300\t1\ta.o\th1\n\
              0\t40\t2\tbuild.ninja\th2\n",
