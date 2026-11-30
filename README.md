@@ -102,14 +102,21 @@ as a CI artifact. It has:
   Node size is compile time (for a header, the time to recompile everything
   that includes it), and a red ring marks what the next build will redo. Drag
   to turn it, scroll to zoom, and click a node (or search for it) to fly to it
-  with everything it touches lit up. Esc or "Reset view" goes back.
+  with everything it touches lit up. The panel next to the graph lists what
+  the node is linked to, costliest first, and each row opens to show the next
+  level down (a header's targets, then their object files). Click a row to
+  jump to that node. Esc or "Reset view" goes back.
 - a timeline of the last build, one row per parallel job
 - bar charts of the headers that cost the most to touch and to parse
 - what to fix first (see below)
 - the `why` causes and the notes from all three reports
 
 On big projects the graph keeps the 400 slowest object files and the 60
-costliest headers. `--graph-objects` and `--graph-headers` change that.
+costliest headers. `--graph-objects` and `--graph-headers` change that. Past
+150 nodes the page also starts with each target's object files folded into
+the target (click a target to open it, or untick "Group object files by
+target"), stops spinning, and only redraws when something moves, so it stays
+smooth on machines without a GPU.
 
 ### What to fix first
 
