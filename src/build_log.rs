@@ -4,6 +4,11 @@
 
 use std::collections::HashMap;
 
+/// Times in a log above this (about a year, in milliseconds) can't come
+/// from a real build. They only show up in a broken or made-up log, and
+/// adding them up could overflow, so the parsers drop them.
+pub const MAX_MS: u64 = 1 << 35;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogEntry {
     /// Milliseconds since the start of the build this entry belongs to.
