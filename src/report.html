@@ -139,6 +139,8 @@ code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wra
 .pick i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
 .causes { margin: 0; padding-left: 20px; }
 .advice { margin: 0; padding-left: 20px; }
+.notice { border-left: 4px solid var(--rebuild); }
+.notice pre { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-x: auto; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 .advice > li { margin-bottom: 14px; }
 .advice > li > code:first-child { font-weight: 600; }
 .advice ul { margin: 6px 0 0; padding-left: 18px; }
@@ -166,6 +168,11 @@ ul.notes { margin: 0; padding-left: 20px; color: var(--muted); }
   <h1>buildwhy report</h1>
   <div class="muted" id="build-dir"></div>
   <div class="stats" id="stats"></div>
+
+  <section class="panel notice" id="no-times" hidden>
+    <h2>No build times yet</h2>
+    <div id="no-times-text"></div>
+  </section>
 
   <section class="panel">
     <h2>What to fix first</h2>
@@ -336,6 +343,7 @@ function summary() {
   const t = data.time;
   if (t && !t.error && t.steps) {
     stats.push([fmtMs(t.wall_ms), "last build, wall time"]);
+    stats.push([fmtMs(t.cpu_ms), "last build, CPU time"]);
     stats.push([t.parallelism.toFixed(1) + "x", "average parallelism"]);
   }
   const h = data.headers;
@@ -343,6 +351,30 @@ function summary() {
   document.getElementById("stats").replaceChildren(
     ...stats.map(([value, label]) => el("div", { class: "stat" }, el("b", {}, value), el("span", {}, label)))
   );
+}
+
+// Without build times most of the page is empty, so say so first and how to
+// get them.
+function timesNotice() {
+  const t = data.time;
+  if (!t || !t.error) return;
+  const box = document.getElementById("no-times-text");
+  if (data.generator === "make") {
+    const launcher = lang => "  -DCMAKE_" + lang + "_LAUNCHER=\"buildwhy;record\"";
+    box.append(
+      el("p", {}, "Make doesn't keep how long each step took, so the graph, the timeline and the header costs " +
+        "below have no times. Configure the build once with buildwhy as the compiler and linker launcher, " +
+        "then build again:"),
+      el("pre", {}, ["cmake -B \"" + data.build_dir + "\" \\",
+        launcher("C_COMPILER") + " \\", launcher("CXX_COMPILER") + " \\",
+        launcher("C_LINKER") + " \\", launcher("CXX_LINKER")].join("\n")),
+      el("p", { class: "muted" }, richText("With presets, put the same four variables under `cacheVariables` in " +
+        "`CMakeUserPresets.json`. `buildwhy` has to be on `PATH` (or give its full path), and the linker " +
+        "variables need CMake 3.21 or newer.")));
+  } else {
+    box.append(el("p", {}, t.error));
+  }
+  document.getElementById("no-times").hidden = false;
 }
 
 // ------------------------------------------------------------ rebuild list
@@ -803,7 +835,7 @@ function graph() {
     ctx.fillStyle = colors.text;
     for (const n of shown) {
       const wanted = highlight ? highlight.has(n) && highlight.size < 40 : labelled.has(n);
-      if (wanted || n === hovered) ctx.fillText(n.label, n.sx + n.screenRadius + 3, n.sy + 4);
+      if (wanted || n === hovered) ctx.fillText(n.label + (n.ms ? "  " + fmtMs(n.ms) : ""), n.sx + n.screenRadius + 3, n.sy + 4);
     }
   }
 
@@ -861,7 +893,6 @@ function graph() {
   // What the selected node is linked to, as lists that open one level at a
   // time, biggest first. Clicking a name selects that node.
 
-  const panelHint = el("p", { class: "muted" }, "Click a node to see what it is linked to.");
   const LIST_LIMIT = 200;
 
   function pick(n, note) {
@@ -934,6 +965,32 @@ function graph() {
     panel.scrollTop = 0;
   }
 
+
+  // What the panel shows while nothing is picked: the whole build, slowest
+  // targets first, opening down to their files and those files' headers.
+  function showOverview() {
+    const parts = [el("h3", {}, "Whole build")];
+    const t = data.time;
+    if (t && !t.error && t.steps) {
+      parts.push(el("div", {}, fmtMs(t.wall_ms) + " wall time, " + fmtMs(t.cpu_ms) + " CPU time"),
+        el("div", { class: "muted" }, plural(t.steps, "step") + ", " + t.parallelism.toFixed(1) + "x parallel on average"));
+    } else {
+      parts.push(el("div", { class: "muted" }, "No build times yet (see the note at the top)."));
+    }
+    const targets = nodes.filter(n => n.kind === "target").sort(byCost);
+    parts.push(...section("Targets, slowest first (" + targets.length + ")", targets.map(target => {
+      const objects = linked(target, "object").sort(byCost);
+      return folder(pick(target, [time(target), files(objects.length)].filter(Boolean).join(", ")), objects.map(o =>
+        folder(pick(o, time(o)), linked(o, "header").sort(byCost).map(h => pick(h, time(h))))));
+    })));
+    const headers = nodes.filter(n => n.kind === "header").sort(byCost);
+    parts.push(...section("Headers, costliest to touch first (" + headers.length + ")", headers.map(h =>
+      pick(h, [time(h), "in " + files(linked(h, "object").length)].filter(Boolean).join(", ")))));
+    parts.push(el("p", { class: "muted" }, "Click a node or a name to see what it is linked to."));
+    panel.replaceChildren(...parts);
+    panel.scrollTop = 0;
+  }
+
   // -------------------------------------------------------------- selection
 
   function select(n) {
@@ -941,7 +998,7 @@ function graph() {
     if (!n) {
       highlight = null;
       details.textContent = "";
-      panel.replaceChildren(panelHint);
+      showOverview();
       flyTo(null);
       redraw();
       return;
@@ -1095,13 +1152,14 @@ function graph() {
 
   readColors();
   updateShown();
-  panel.replaceChildren(panelHint);
+  showOverview();
   // Let the layout settle before the first picture.
   for (let i = 0; i < 120; i++) simulate();
   redraw();
 }
 
 summary();
+timesNotice();
 adviceList();
 graph();
 rebuildList();
