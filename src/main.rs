@@ -298,7 +298,9 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
             include_system: false,
         };
         let page = dir.join(html::DEFAULT_NAME);
-        write_page(&build, opts, &reports, &limits, Some(&page), false)?;
+        let page = write_page(&build, opts, &reports, &limits, Some(&page), false)?;
+        // stdout holds only the report.
+        eprintln!("buildwhy: wrote {}", render::clean(&page.display().to_string()));
     } else {
         let report = full(&build, opts, &args.full)?;
         print_report(opts.format, &report, fullbuild::to_blocks(&report));
@@ -530,9 +532,12 @@ fn html_report(build: &Build, opts: &Options, args: &HtmlArgs) -> Result<(), Str
         headers: args.graph_headers,
         include_system: args.report.headers.system,
     };
-    write_page(build, opts, &reports, &limits, args.output.as_deref(), args.open)
+    let path = write_page(build, opts, &reports, &limits, args.output.as_deref(), args.open)?;
+    println!("Wrote {}", render::clean(&path.display().to_string()));
+    Ok(())
 }
 
+/// Builds the page, writes it, and returns its full path.
 fn write_page(
     build: &Build,
     opts: &Options,
@@ -540,7 +545,7 @@ fn write_page(
     limits: &html::Limits,
     output: Option<&Path>,
     open: bool,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     // Already read once for the headers report; a failure shows up there.
     let deps = read_deps(build, opts).unwrap_or_default();
     let graph = html::graph(
@@ -564,11 +569,10 @@ fn write_page(
         None => save_somewhere(&page, &build.dir)?,
     };
     let path = std::path::absolute(&path).unwrap_or(path);
-    println!("Wrote {}", render::clean(&path.display().to_string()));
     if open && let Err(e) = html::open_in_browser(&path) {
         eprintln!("Couldn't open a browser: {e}");
     }
-    Ok(())
+    Ok(path)
 }
 
 /// Writes the page to the first default place that works, and says why
