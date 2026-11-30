@@ -241,6 +241,7 @@ fn full_report_markdown() {
     );
     assert!(md.contains("## Where did the last build's time go?"));
     assert!(md.contains("## Which headers cost the most?"));
+    assert!(md.contains("## What to fix first"));
 }
 
 #[test]
