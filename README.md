@@ -151,9 +151,14 @@ faster linker, turning off LTO in development builds, and a compiler cache
 
 ### HTML report
 
-`buildwhy html` writes `buildwhy-report.html` (change it with `-o`). It is
-one file with no outside scripts or fonts, so it opens offline and can be kept
-as a CI artifact. It has:
+`buildwhy html` writes `buildwhy-report.html` in the current directory, or,
+if that can't be written, in the build directory or your home directory, and
+prints where it went. With `-o` you pick the place, and `--open` opens the
+page in your browser. A file of that name that isn't an earlier report is
+never overwritten unless you name it with `-o`.
+
+The page is one file with no outside scripts or fonts, so it opens offline
+and can be kept as a CI artifact. It has:
 
 - a 3D graph of headers, object files and targets (2D is one click away).
   Node size is compile time (for a header, the time to recompile everything
