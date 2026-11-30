@@ -24,6 +24,7 @@ pub mod headers;
 pub mod html;
 pub mod make;
 pub mod makefile;
+pub mod measure;
 pub mod ninja;
 pub mod ninja_log;
 pub mod paths;
