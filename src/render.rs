@@ -74,11 +74,26 @@ pub fn render(blocks: &[Block], format: Format) -> String {
     out
 }
 
-/// Remove control characters (keeping newlines). File names and saved logs
-/// come from outside, and escape sequences in them could mess with the
-/// terminal.
-fn clean(s: &str) -> String {
-    s.chars().filter(|c| *c == '\n' || !c.is_control()).collect()
+/// `name` as Markdown code, for file and target names. Names can contain
+/// anything: a backtick would end the code span early and let the rest of
+/// the name through as Markdown, so it becomes `'`. Line breaks become
+/// spaces so a name can't start a new line.
+pub fn code(name: &str) -> String {
+    format!("`{}`", name.replace('`', "'").replace(['\n', '\r'], " "))
+}
+
+/// Remove control characters (keeping newlines) and the Unicode characters
+/// that change text direction. File names and saved logs come from outside:
+/// escape sequences in them could mess with the terminal, and direction
+/// changes could make a name look like a different one.
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c == '\n' || !(c.is_control() || is_bidi_control(*c)))
+        .collect()
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn plain(s: &str) -> String {
@@ -214,5 +229,14 @@ mod tests {
         let blocks = vec![Block::Para("evil\x1b[2J name\x07".into())];
         assert_eq!(render(&blocks, Format::Text), "evil[2J name\n\n");
         assert_eq!(render(&blocks, Format::Md), "evil[2J name\n\n");
+
+        let blocks = vec![Block::Para("a\u{202e}h.cpp".into())];
+        assert_eq!(render(&blocks, Format::Text), "ah.cpp\n\n");
+    }
+
+    #[test]
+    fn names_stay_inside_code_spans() {
+        assert_eq!(code("a`![x](http://e)`b"), "`a'![x](http://e)'b`");
+        assert_eq!(code("a\n# b"), "`a # b`");
     }
 }

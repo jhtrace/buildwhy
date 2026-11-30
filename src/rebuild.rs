@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::build_log::BuildLog;
 use crate::explain::Explain;
 use crate::paths::{self, PathCtx, StepKind};
-use crate::render::{Block, fmt_ms, plural};
+use crate::render::{Block, code, fmt_ms, plural};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -304,12 +304,15 @@ fn make_cause(key: GroupKey, outputs: Vec<String>, ctx: &PathCtx, durations: &Ha
         GroupKey::InputMissing(path) => {
             let shown = ctx.display(&path);
             cause.kind = CauseKind::InputMissing;
-            cause.summary = format!("`{shown}` is missing and no rule creates it. The build will fail.");
+            cause.summary = format!(
+                "{} is missing and no rule creates it. The build will fail.",
+                code(&shown)
+            );
             cause.hint = Some("If the file was renamed or removed, re-run CMake.".to_string());
             cause.subject = Some(shown);
         }
         GroupKey::Other(text) => {
-            cause.summary = format!("Ninja says: {text}");
+            cause.summary = format!("Ninja says: {}", code(&text));
             cause.subject = Some(text);
         }
     }
@@ -318,6 +321,7 @@ fn make_cause(key: GroupKey, outputs: Vec<String>, ctx: &PathCtx, durations: &Ha
 
 fn describe_file_change(cause: &mut Cause, input: &str, ctx: &PathCtx) {
     let shown = ctx.display(input);
+    let file = code(&shown);
     let n = cause.outputs.len();
     let targets = targets_suffix(&cause.targets);
     let file_kind = classify_file(input, ctx);
@@ -326,26 +330,26 @@ fn describe_file_change(cause: &mut Cause, input: &str, ctx: &PathCtx) {
     cause.file_kind = Some(file_kind);
     cause.summary = match file_kind {
         FileKind::Header if n == 1 => {
-            format!("Header `{shown}` changed. 1 object file includes it, so it recompiles{targets}.")
+            format!("Header {file} changed. 1 object file includes it, so it recompiles{targets}.")
         }
         FileKind::Header => {
-            format!("Header `{shown}` changed. {n} object files include it, so they recompile{targets}.")
+            format!("Header {file} changed. {n} object files include it, so they recompile{targets}.")
         }
         FileKind::Source if n == 1 => {
-            format!("Source file `{shown}` changed, so its object file recompiles.")
+            format!("Source file {file} changed, so its object file recompiles.")
         }
         FileKind::Generated => format!(
-            "Generated file `{shown}` is newer than {} that use it{targets}.",
+            "Generated file {file} is newer than {} that use it{targets}.",
             plural(n, "output", "outputs")
         ),
         _ => format!(
-            "`{shown}` changed, so {} rebuild{targets}.",
+            "{file} changed, so {} rebuild{targets}.",
             plural(n, "step", "steps")
         ),
     };
     cause.hint = match file_kind {
         FileKind::Header if n >= 5 => Some(format!(
-            "A lot of files depend on `{shown}`. If it changes often, splitting it up or using forward \
+            "A lot of files depend on {file}. If it changes often, splitting it up or using forward \
              declarations would help. `buildwhy headers` ranks headers by rebuild cost."
         )),
         FileKind::Generated => Some(
@@ -386,17 +390,17 @@ fn count_targets(outputs: &[String]) -> Vec<TargetCount> {
     list
 }
 
-/// " (target core)" or " (targets: core 2, app 1, +3 more)".
+/// " (target `core`)" or " (targets: `core` 2, `app` 1, +3 more)".
 fn targets_suffix(targets: &[TargetCount]) -> String {
     const SHOW: usize = 5;
     match targets {
         [] => String::new(),
-        [only] => format!(" (target {})", only.target),
+        [only] => format!(" (target {})", code(&only.target)),
         _ => {
             let mut parts: Vec<String> = targets
                 .iter()
                 .take(SHOW)
-                .map(|t| format!("{} {}", t.target, t.count))
+                .map(|t| format!("{} {}", code(&t.target), t.count))
                 .collect();
             if targets.len() > SHOW {
                 parts.push(format!("+{} more", targets.len() - SHOW));
@@ -414,7 +418,8 @@ pub fn to_blocks(r: &RebuildReport, verbose: bool) -> Vec<Block> {
     }
     if let Some(file) = &r.cmake_rerun_because {
         blocks.push(Block::Para(format!(
-            "CMake will run first because `{file}` changed."
+            "CMake will run first because {} changed.",
+            code(file)
         )));
     }
     if r.total_steps > 0 {
@@ -466,7 +471,7 @@ pub fn to_blocks(r: &RebuildReport, verbose: bool) -> Vec<Block> {
 
 fn short_list(items: &[String]) -> String {
     const SHOW: usize = 20;
-    let mut parts: Vec<String> = items.iter().take(SHOW).map(|o| format!("`{o}`")).collect();
+    let mut parts: Vec<String> = items.iter().take(SHOW).map(|o| code(o)).collect();
     if items.len() > SHOW {
         parts.push(format!("and {} more", items.len() - SHOW));
     }
@@ -525,7 +530,7 @@ ninja explain: all is dirty
         assert_eq!(header.est_ms, 620);
         assert_eq!(
             header.summary,
-            "Header `src/common.h` changed. 2 object files include it, so they recompile (target core)."
+            "Header `src/common.h` changed. 2 object files include it, so they recompile (target `core`)."
         );
 
         assert_eq!(r.causes[1].kind, CauseKind::CommandChanged);
@@ -570,7 +575,10 @@ ninja explain: all is dirty
             count,
         };
         assert_eq!(targets_suffix(&[]), "");
-        assert_eq!(targets_suffix(&[t("core", 2)]), " (target core)");
-        assert_eq!(targets_suffix(&[t("a", 2), t("b", 1)]), " (targets: a 2, b 1)");
+        assert_eq!(targets_suffix(&[t("core", 2)]), " (target `core`)");
+        assert_eq!(
+            targets_suffix(&[t("a", 2), t("b", 1)]),
+            " (targets: `a` 2, `b` 1)"
+        );
     }
 }

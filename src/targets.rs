@@ -31,18 +31,9 @@ impl Targets {
     }
 }
 
-/// Generated build files bigger than this are skipped.
-const MAX_BYTES: u64 = 1024 * 1024 * 1024;
-
 pub fn read_build_ninja(path: &std::path::Path) -> Result<Targets, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .len();
-    if size > MAX_BYTES {
-        return Err(format!("{} is too big ({size} bytes)", path.display()));
-    }
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(from_build_ninja(&String::from_utf8_lossy(&bytes)))
+    let text = crate::files::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(from_build_ninja(&text))
 }
 
 /// Read the targets out of a `build.ninja` that CMake wrote.

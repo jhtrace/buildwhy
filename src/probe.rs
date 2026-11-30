@@ -242,7 +242,7 @@ impl Prober<'_> {
                 .and_then(|r| gcc_time_report(&r.stderr)),
             CompilerKind::Clang => exec(&c.dir, &compile(&["-ftime-trace"]))
                 .ok()
-                .and_then(|_| std::fs::read_to_string(Path::new(&object).with_extension("json")).ok())
+                .and_then(|_| crate::files::read(&Path::new(&object).with_extension("json")).ok())
                 .and_then(|text| clang_trace_totals(&text)),
             CompilerKind::Other => None,
         };
