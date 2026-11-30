@@ -339,6 +339,9 @@ fn make_header_change_is_grouped_into_one_cause() {
 #[test]
 fn make_option_change_and_missing_output() {
     let Some(p) = Project::with_make() else { return };
+    // make 3.81 (macOS) compares whole seconds. If the new flags.make lands
+    // in the same second as the objects, make won't rebuild them below.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     sh(Command::new("cmake").arg("-DDEMO_FLAG=ON").arg(&p.build));
     let r = json(&["why", "-C", &p.b(), "--format", "json"]);
     let causes = r["causes"].as_array().unwrap();
