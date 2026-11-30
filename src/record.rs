@@ -23,6 +23,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::build_log::{BuildLog, LogEntry, MAX_MS};
+use crate::compdb::output_arg;
 use crate::paths;
 
 pub const LOG_FILE: &str = ".buildwhy_log";
@@ -71,22 +72,6 @@ fn save(args: &[String], start: SystemTime, end: SystemTime) -> Option<()> {
     let mut file = OpenOptions::new().create(true).append(true).open(path).ok()?;
     // One write per line, so lines from parallel jobs don't get mixed up.
     file.write_all(line.as_bytes()).ok()
-}
-
-/// The value of the last `-o <file>` or `-o<file>` argument.
-fn output_arg(args: &[String]) -> Option<&str> {
-    let mut found = None;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "-o" {
-            found = iter.next().map(String::as_str);
-        } else if let Some(value) = arg.strip_prefix("-o")
-            && !value.is_empty()
-        {
-            found = Some(value);
-        }
-    }
-    found
 }
 
 /// The closest directory at or above `dir` with a CMakeCache.txt.

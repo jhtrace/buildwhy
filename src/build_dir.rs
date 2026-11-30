@@ -62,7 +62,7 @@ fn detect(dir: &Path) -> Result<Option<Generator>, String> {
 }
 
 /// A value from CMakeCache.txt, for example `CMAKE_GENERATOR`.
-fn cache_value(build_dir: &Path, key: &str) -> Option<String> {
+pub fn cache_value(build_dir: &Path, key: &str) -> Option<String> {
     let text = files::read(&build_dir.join("CMakeCache.txt")).ok()?;
     text.lines().find_map(|line| {
         let (name, value) = line.split_once('=')?;

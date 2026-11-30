@@ -18,6 +18,8 @@ pub struct Advice {
     pub fixes: Vec<String>,
     /// CPU or wall time at stake. Used to put the biggest wins first.
     pub cost_ms: u64,
+    /// Estimated wall time a full build would save, when it was measured.
+    pub saving_ms: Option<u64>,
 }
 
 /// How many headers of each kind get their own advice.
@@ -78,6 +80,7 @@ fn slow_step(t: &TimeReport) -> Option<Advice> {
         problem,
         fixes,
         cost_ms: step.ms,
+        saving_ms: None,
     })
 }
 
@@ -99,6 +102,7 @@ fn slow_linking(t: &TimeReport) -> Option<Advice> {
         ),
         fixes: vec![linker_fix(), shared_libs_fix()],
         cost_ms: link_ms,
+        saving_ms: None,
     })
 }
 
@@ -141,6 +145,7 @@ fn low_parallelism(t: &TimeReport, make: bool) -> Option<Advice> {
         ),
         fixes,
         cost_ms: t.wall_ms,
+        saving_ms: None,
     })
 }
 
@@ -196,6 +201,7 @@ fn costly_to_touch(h: &HeaderReport) -> Option<Advice> {
         problem,
         fixes,
         cost_ms: worst.iter().map(|s| s.rebuild_ms).sum(),
+        saving_ms: None,
     })
 }
 
@@ -281,6 +287,7 @@ fn costly_to_parse(h: &HeaderReport) -> Option<Advice> {
         problem,
         fixes,
         cost_ms: worst.iter().map(|s| s.parse_ms.unwrap_or(0.0) as u64).sum(),
+        saving_ms: None,
     })
 }
 
@@ -292,7 +299,16 @@ fn per_file_ms(s: &HeaderStat) -> f64 {
 /// from any CMakeLists.txt. `s.path` is relative to the source dir,
 /// `<build>/...` for the build dir, or absolute.
 fn pch_name(s: &HeaderStat) -> String {
-    let path = &s.path;
+    header_name(&s.path, s.project)
+}
+
+/// The same for a header path as the reports show it: relative ones are in
+/// the project, absolute ones are system or third-party headers.
+pub fn pch_name_for(path: &str) -> String {
+    header_name(path, !path.starts_with('/'))
+}
+
+fn header_name(path: &str, project: bool) -> String {
     if let Some(rest) = path.strip_prefix("<build>/") {
         return format!("\"${{CMAKE_BINARY_DIR}}/{rest}\"");
     }
@@ -308,7 +324,7 @@ fn pch_name(s: &HeaderStat) -> String {
         None => path.rsplit_once("/include/").map(|(_, name)| name),
     };
     match include_name {
-        Some(name) if !s.project => format!("<{name}>"),
+        Some(name) if !project => format!("<{name}>"),
         _ => format!("\"{path}\""),
     }
 }
@@ -335,18 +351,27 @@ pub fn to_blocks(advice: &[Advice]) -> Vec<Block> {
         blocks.push(Block::Para("Nothing stands out.".into()));
         return blocks;
     }
+    blocks.extend(to_items(advice));
+    blocks
+}
+
+/// The suggestions as a numbered list, each with its fixes below it.
+pub fn to_items(advice: &[Advice]) -> Vec<Block> {
     let items = advice
         .iter()
         .map(|a| {
-            let mut item = format!("{}: {}", code(&a.subject), a.problem);
+            let saving = match a.saving_ms {
+                Some(ms) => format!(" (saves about {} of wall time)", fmt_ms(ms)),
+                None => String::new(),
+            };
+            let mut item = format!("{}{saving}: {}", code(&a.subject), a.problem);
             for fix in &a.fixes {
                 item.push_str(&format!("\n- {fix}"));
             }
             item
         })
         .collect();
-    blocks.push(Block::Numbered(items));
-    blocks
+    vec![Block::Numbered(items)]
 }
 
 #[cfg(test)]

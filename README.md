@@ -5,7 +5,9 @@ it at a build directory and it tells you:
 
 - why the next build is going to rebuild things,
 - where the last build spent its time,
-- which headers are the most expensive to change or to parse.
+- which headers are the most expensive to change or to parse,
+- what bounds a full build from scratch, and which changes would make it
+  faster, with the time each one would save.
 
 With Ninja it only reads what Ninja already keeps in the build directory
 (`.ninja_log`, `.ninja_deps`) and asks Ninja for a dry run with `-d explain`.
@@ -65,7 +67,7 @@ For Ninja builds, `ninja` has to be on your `PATH`.
 Run it from a CMake build directory, pass the directory with `-C`, or run it
 from the source directory with `--preset <name>` if you build with
 `cmake --preset`. It reads the generator from `CMakeCache.txt`, so Ninja and Unix Makefiles builds
-work the same way. Without a subcommand you get all three reports.
+work the same way. Without a subcommand you get all the reports.
 
 ```sh
 buildwhy                  # everything
@@ -73,6 +75,8 @@ buildwhy why              # what will rebuild and why (builds nothing)
 buildwhy why -v           # same, with every affected file listed
 buildwhy time             # the last build: slowest steps, time per target
 buildwhy headers          # headers ranked by recompile cost and parse time
+buildwhy full             # what bounds a full build, and what would help
+buildwhy full --probe     # same, with header, PCH and debug info costs measured
 buildwhy html             # everything as one HTML page with pictures
 ```
 
@@ -91,6 +95,59 @@ Options that work everywhere:
 `ninja -d explain` build instead of doing a dry run (`-` reads stdin). This is
 handy for CI logs. `headers --system` includes system and third-party headers
 in the recompile cost ranking.
+
+### Full builds
+
+`buildwhy full` looks at the last build in the log and assumes it was a full
+one (it tells you when it wasn't). So build from an empty build directory
+first, then run it:
+
+```sh
+rm -rf build
+cmake --preset dev -DCMAKE_EXPORT_COMPILE_COMMANDS=ON   # plus the launchers with Make, see below
+cmake --build --preset dev -j
+buildwhy --preset dev full --probe
+```
+
+From the build log and the target graph it reports:
+
+- wall time against CPU time, and how much of the build ran with how many
+  jobs at once
+- stretches where only one step was running, and which step that was
+- the critical path: the chain of targets that bounds the build even with
+  unlimited cores. Make starts a target only once every target it depends on
+  is completely built; Ninja only makes the link wait. The report knows which
+  one you use.
+
+`--probe` also compiles a few files again with the build's own flags (from
+`compile_commands.json`), so it works the same with GCC and clang:
+
+- for a sample of files (the slowest, and some spread over the rest): front
+  end, template and back end time (GCC `-ftime-report`, clang
+  `-ftime-trace`), and how much faster each one compiles with `-g0`
+- for the targets with the most compile time: the headers most of their files
+  include, how long they take to parse, and how long a precompiled header of
+  them takes to build and to load
+
+The probe writes only to a temporary directory and leaves out the flags that
+write dependency files, so the build directory stays as it was. On a big
+project it takes a few minutes: about three compiles of each sample file and
+a few dozen short ones per target. `--probe-files` and `--probe-targets`
+change how many.
+
+Each suggestion comes with the wall time it would save. buildwhy gets that
+number by replaying the build log as a schedule, with the same number of
+jobs and the generator's ordering, once as it was and once with the change
+(more jobs, Ninja instead of Make, files made faster by a precompiled header,
+files merged into unity batches, compiles without debug info). The report
+shows how long the plain replay takes next to the real build, so you can see
+how close the model is. With Make the replay misses the time make spends
+between targets, which is why the Ninja estimate is compared with the real
+build instead.
+
+Some suggestions have no number, because nothing was measured for them: a
+faster linker, turning off LTO in development builds, and a compiler cache
+(which doesn't help the very first build, only the ones after it).
 
 ### HTML report
 
@@ -115,6 +172,7 @@ and can be kept as a CI artifact. It has:
   files and their headers. The biggest nodes carry their times as labels. Esc
   or "Reset view" goes back.
 - a timeline of the last build, one row per parallel job
+- the full-build section: critical path and suggestions with their savings
 - bar charts of the headers that cost the most to touch and to parse
 - what to fix first (see below)
 - the `why` causes and the notes from all three reports
@@ -250,9 +308,19 @@ buildwhy -C build --format md >> "$GITHUB_STEP_SUMMARY"
   every object file depends on. The recompile cost of a header is the sum of
   the last compile times of all object files that include it.
 
-buildwhy never runs your build commands. The only things it runs are
-`ninja -n` (a dry run) and `ninja -t deps`. `buildwhy record` runs the one
-command make hands it, nothing else.
+- **full**: the build log plus the target graph (`CMakeFiles/Makefile2` with
+  Make, the link statements in `build.ninja` with Ninja), replayed with list
+  scheduling: whenever a job is free, the ready step that started first in
+  the real build goes next.
+
+Without `--probe`, buildwhy never runs your build commands. The only things
+it runs are `ninja -n` (a dry run) and `ninja -t deps`. `buildwhy record`
+runs the one command make hands it, nothing else. With `--probe` it runs the
+compile commands from `compile_commands.json` (directly, not through a
+shell), with the output sent to a temporary directory, and only those that
+start with the compiler named in `CMakeCache.txt`. Compiler flags can still
+load plugins or run other programs, so only use `--probe` on a build
+directory you would build yourself.
 
 ## Limitations
 
@@ -262,9 +330,17 @@ command make hands it, nothing else.
   Build once and run `buildwhy why` again.
 - Telling builds apart in `.ninja_log` is a guess based on timestamps, and it
   can get confused right after Ninja compacts the log.
-- Time estimates are CPU time from the previous run, not a wall clock
-  prediction.
-- Parse times need clang. GCC and MSVC aren't supported for that yet.
+- In `why` and `headers`, time estimates are CPU time from the previous run,
+  not a wall clock prediction.
+- Per-header parse times from the build itself need clang's `-ftime-trace`.
+  With GCC, `full --probe` measures them by compiling the headers on their
+  own, which counts a header's own includes too. MSVC isn't supported.
+- Savings are estimates from a model of the build, not promises. Checked
+  against real clean builds of abseil-cpp and cppcheck (GCC 13, Make, 4
+  cores), the debug info estimate was off by 25 to 40% (in both directions)
+  and the Ninja estimate was low by up to 40%, so two suggestions of similar
+  size can come out in the wrong order. Try a change in a real clean build
+  before you commit to it.
 - With Make, `why` shows the newest changed input of each step, where make
   would list all of them. Custom targets that always run (`add_custom_target`
   without outputs) aren't listed.
@@ -286,7 +362,10 @@ command make hands it, nothing else.
 | `src/record.rs` | `buildwhy record` and `.buildwhy_log` |
 | `src/build_log.rs` | build steps with times, shared by both |
 | `src/trace.rs` | clang -ftime-trace files |
-| `src/rebuild.rs`, `timing.rs`, `headers.rs` | the three reports |
+| `src/rebuild.rs`, `timing.rs`, `headers.rs` | the why, time and headers reports |
+| `src/fullbuild.rs` | the full-build report and its suggestions |
+| `src/targets.rs`, `schedule.rs` | target graph, critical path and build replay |
+| `src/probe.rs`, `compdb.rs`, `settings.rs` | `--probe`, compile_commands.json, build settings |
 | `src/render.rs` | text and Markdown output |
 | `src/html.rs`, `report.html` | the HTML report and its page template |
 | `src/paths.rs` | path helpers |
