@@ -561,3 +561,68 @@ fn log_that_never_ends_is_not_read() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not a regular file"));
 }
+
+#[test]
+fn measure_builds_elsewhere_and_leaves_the_project_alone() {
+    if !have("cmake") || !have("make") {
+        eprintln!("skipping: cmake and make are required");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("proj");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.16)\nproject(demo CXX)\n\
+         add_library(core a.cpp)\nadd_executable(app main.cpp)\ntarget_link_libraries(app core)\n",
+    )
+    .unwrap();
+    fs::write(src.join("a.cpp"), "int a() { return 1; }\n").unwrap();
+    fs::write(src.join("main.cpp"), "int a();\nint main() { return a() - 1; }\n").unwrap();
+    let presets = serde_json::json!({
+        "version": 3,
+        "configurePresets": [{
+            "name": "dev",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/build/dev"
+        }]
+    });
+    fs::write(src.join("CMakePresets.json"), presets.to_string()).unwrap();
+    let out = tmp.path().join("measure");
+
+    let measure = || {
+        Command::new(env!("CARGO_BIN_EXE_buildwhy"))
+            .args([
+                "--preset", "dev", "measure", "--format", "json", "-j", "2", "--out",
+            ])
+            .arg(&out)
+            .current_dir(&src)
+            .output()
+            .unwrap()
+    };
+    let run = measure();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(report["steps"], 3, "{report:#}");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("rm -rf"));
+    assert!(out.join("compile_commands.json").is_file());
+    // Nothing new in the project.
+    let mut names: Vec<_> = fs::read_dir(&src)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["CMakeLists.txt", "CMakePresets.json", "a.cpp", "main.cpp"]
+    );
+
+    // A second run starts from scratch in the same place.
+    assert!(measure().status.success());
+
+    // A directory buildwhy didn't make is never emptied.
+    fs::remove_file(out.join(".buildwhy-measure")).unwrap();
+    let refused = measure();
+    assert!(!refused.status.success());
+    assert!(out.join("CMakeCache.txt").is_file());
+}
