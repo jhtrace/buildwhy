@@ -87,5 +87,12 @@ jobs:
             echo "version must look like v1.2.3, got $VERSION" >&2
             exit 1
           fi
+          # Run by hand, the tag must be new: an existing tag could point at
+          # other code than what was just built.
+          if [[ "$GITHUB_REF_TYPE" != tag ]] &&
+             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" > /dev/null 2>&1; then
+            echo "tag $VERSION already exists" >&2
+            exit 1
+          fi
           gh release create "$VERSION" dist/* --target "$GITHUB_SHA" \
             --repo "$GITHUB_REPOSITORY" --title "$VERSION" --generate-notes
