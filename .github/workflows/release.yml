@@ -1,9 +1,15 @@
 name: Release
 
-# Push a tag like v0.1.0 to build the binaries and publish a release.
+# Push a tag like v0.1.0 to build the binaries and publish a release, or
+# run it by hand with a version and it tags the commit it runs on.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, like v0.1.0"
+        required: true
 
 permissions:
   contents: read
@@ -75,7 +81,18 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ inputs.version || github.ref_name }}
         run: |
-          gh release create "$VERSION" dist/* \
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "version must look like v1.2.3, got $VERSION" >&2
+            exit 1
+          fi
+          # Run by hand, the tag must be new: an existing tag could point at
+          # other code than what was just built.
+          if [[ "$GITHUB_REF_TYPE" != tag ]] &&
+             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" > /dev/null 2>&1; then
+            echo "tag $VERSION already exists" >&2
+            exit 1
+          fi
+          gh release create "$VERSION" dist/* --target "$GITHUB_SHA" \
             --repo "$GITHUB_REPOSITORY" --title "$VERSION" --generate-notes
