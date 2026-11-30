@@ -50,7 +50,12 @@ pub fn parse(text: &str, build_dir: &Path) -> Result<Vec<Compile>, String> {
         // `-o` is relative to the directory. CMake's `output` field is
         // relative to the top of the build dir with Make, so it comes second.
         let output = match (output_arg(&args), text("output")) {
-            (Some(o), _) => relative_to(build_dir, &crate::paths::resolve(&dir, o)),
+            // The build dir is a canonical path (on macOS /var is really
+            // /private/var), so resolve against the canonical directory.
+            (Some(o), _) => {
+                let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                relative_to(build_dir, &crate::paths::resolve(&canonical, o))
+            }
             (None, Some(o)) => o.to_string(),
             (None, None) => continue,
         };
@@ -155,6 +160,24 @@ mod tests {
             ["c++", "-DA=x y", "-I/p q", "a b.cc", "-o", "o\"k.o"]
         );
         assert_eq!(split_command(r#"cc -D"" x"#), ["cc", "-D", "x"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_dir_through_a_symlink() {
+        // Like /var -> /private/var on macOS.
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(real.join("build")).unwrap();
+        std::os::unix::fs::symlink(&real, tmp.path().join("link")).unwrap();
+        let link_build = tmp.path().join("link/build");
+        let text = format!(
+            r#"[{{"directory": "{}", "file": "/s/a.cc", "command": "c++ -o CMakeFiles/a.dir/a.cc.o -c /s/a.cc"}}]"#,
+            link_build.display()
+        );
+        let build = std::fs::canonicalize(real.join("build")).unwrap();
+        let list = parse(&text, &build).unwrap();
+        assert_eq!(list[0].output, "CMakeFiles/a.dir/a.cc.o");
     }
 
     #[test]
