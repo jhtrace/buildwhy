@@ -13,7 +13,7 @@ use buildwhy::paths::PathCtx;
 use buildwhy::rebuild::{self, RebuildReport};
 use buildwhy::render::{self, Block, Format};
 use buildwhy::timing::{self, TimeReport};
-use buildwhy::{advice, deps, explain, html, make, ninja, ninja_log, record, trace};
+use buildwhy::{advice, deps, explain, html, make, ninja, ninja_log, presets, record, trace};
 
 /// Explains why a CMake build (Ninja or Make) rebuilds, where the time goes,
 /// and which headers cost the most. Point it at an existing build directory.
@@ -30,8 +30,12 @@ struct Cli {
 #[derive(Args)]
 struct Options {
     /// CMake build directory. Tries `.` and then `./build`.
-    #[arg(short = 'C', long = "build-dir", global = true, default_value = ".")]
-    build_dir: PathBuf,
+    #[arg(short = 'C', long = "build-dir", global = true)]
+    build_dir: Option<PathBuf>,
+    /// Use the build directory of this CMake preset (configure or build
+    /// preset). Run from the directory with CMakePresets.json.
+    #[arg(long, global = true, conflicts_with = "build_dir")]
+    preset: Option<String>,
     /// Output format.
     #[arg(long, global = true, value_enum, default_value_t = Format::Text)]
     format: Format,
@@ -138,7 +142,12 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), String> {
     let opts = cli.options;
-    let found = build_dir::find(&opts.build_dir)?;
+    let dir = match (&opts.preset, &opts.build_dir) {
+        (Some(name), _) => presets::binary_dir(Path::new("."), name)?,
+        (None, Some(dir)) => dir.clone(),
+        (None, None) => PathBuf::from("."),
+    };
+    let found = build_dir::find(&dir)?;
     let build = Build {
         paths: PathCtx::new(found.path.clone(), found.source_dir),
         log: read_log(&found.path, found.generator)?,
