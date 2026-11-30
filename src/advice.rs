@@ -284,14 +284,29 @@ fn per_file_ms(s: &HeaderStat) -> f64 {
     s.parse_ms.unwrap_or(0.0) / s.parse_tus.max(1) as f64
 }
 
-/// How to name a header in `target_precompile_headers`: `<cstdlib>` for a
-/// system header, the path for a project header.
+/// How to name a header in `target_precompile_headers` so that it works
+/// from any CMakeLists.txt. `s.path` is relative to the source dir,
+/// `<build>/...` for the build dir, or absolute.
 fn pch_name(s: &HeaderStat) -> String {
-    if s.project {
-        return s.path.clone();
+    let path = &s.path;
+    if let Some(rest) = path.strip_prefix("<build>/") {
+        return format!("\"${{CMAKE_BINARY_DIR}}/{rest}\"");
     }
-    let name = s.path.rsplit('/').next().unwrap_or(&s.path);
-    format!("<{name}>")
+    if !path.starts_with('/') && !path.contains(':') {
+        return format!("\"${{CMAKE_SOURCE_DIR}}/{path}\"");
+    }
+    // A system header: use the name it is included by, like <cstdlib> or
+    // <boost/any.hpp>, when the path shows it.
+    let include_name = match path.find("/include/c++/") {
+        Some(i) => path[i + "/include/c++/".len()..]
+            .split_once('/')
+            .map(|(_, name)| name),
+        None => path.rsplit_once("/include/").map(|(_, name)| name),
+    };
+    match include_name {
+        Some(name) if !s.project => format!("<{name}>"),
+        _ => format!("\"{path}\""),
+    }
 }
 
 /// The source file an object file was compiled from, as far as its name
@@ -425,6 +440,26 @@ mod tests {
         assert!(advice[1].fixes[0].contains("target_precompile_headers(core PRIVATE <cstdlib>)"));
         assert!(advice[1].fixes[0].contains("REUSE_FROM core"));
         assert!(advice[1].fixes[1].contains("UNITY_BUILD"));
+    }
+
+    #[test]
+    fn pch_names() {
+        let name = |path: &str, project: bool| pch_name(&header(path, project, 0, 0.0, 0));
+        assert_eq!(name("/usr/include/c++/13/cstdlib", false), "<cstdlib>");
+        assert_eq!(
+            name("/usr/include/c++/13/bits/stl_algobase.h", false),
+            "<bits/stl_algobase.h>"
+        );
+        assert_eq!(name("/opt/boost/include/boost/any.hpp", false), "<boost/any.hpp>");
+        assert_eq!(name("/opt/odd/x.h", false), "\"/opt/odd/x.h\"");
+        assert_eq!(
+            name("include/fmt/format.h", true),
+            "\"${CMAKE_SOURCE_DIR}/include/fmt/format.h\""
+        );
+        assert_eq!(
+            name("<build>/gen/version.h", true),
+            "\"${CMAKE_BINARY_DIR}/gen/version.h\""
+        );
     }
 
     #[test]
