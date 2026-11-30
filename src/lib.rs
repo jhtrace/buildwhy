@@ -1,18 +1,27 @@
-//! buildwhy: explains why a CMake + Ninja build rebuilds, where the time
-//! goes, and which headers cost the most.
+//! buildwhy: explains why a CMake build rebuilds, where the time goes, and
+//! which headers cost the most. Works with the Ninja and Unix Makefiles
+//! generators.
 //!
-//! Parsers for ninja's files live in `ninja_log`, `explain`, `deps` and
-//! `trace`. The three reports are in `rebuild`, `timing` and `headers`.
+//! `build_dir` finds the build and its generator. For Ninja, the parsers for
+//! ninja's files are `ninja_log`, `explain` and `deps`. For Make, `make`
+//! reads CMake's makefiles (with the help of `makefile`) and `record` keeps
+//! build times. `trace` reads clang's -ftime-trace files. The three reports
+//! are in `rebuild`, `timing` and `headers`.
 
 #![forbid(unsafe_code)]
 
+pub mod build_dir;
+pub mod build_log;
 pub mod deps;
 pub mod explain;
 pub mod headers;
+pub mod make;
+pub mod makefile;
 pub mod ninja;
 pub mod ninja_log;
 pub mod paths;
 pub mod rebuild;
+pub mod record;
 pub mod render;
 pub mod timing;
 pub mod trace;
