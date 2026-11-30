@@ -24,6 +24,7 @@ use crate::deps::DepsEntry;
 use crate::explain::Explain;
 use crate::makefile::Rules;
 use crate::paths;
+use crate::targets::Targets;
 
 /// Generated makefiles bigger than this are skipped.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -101,6 +102,43 @@ pub fn deps(build_dir: &Path) -> Result<Vec<DepsEntry>, String> {
             stale: false,
         })
         .collect())
+}
+
+/// Which targets wait for which (from `CMakeFiles/Makefile2`, where
+/// `<dir>/all: <other dir>/all` means one target waits for another), and
+/// which library or executable each target links (the rule in its
+/// build.make that depends on `<dir>/link.txt`).
+pub fn targets(build_dir: &Path) -> Result<Targets, String> {
+    let names = build_dir_names(build_dir);
+    let top = relative_to(&names, read_rules(&[build_dir.join("CMakeFiles/Makefile2")])?);
+    let mut targets = Targets::default();
+    for (rule, prereqs) in &top.prereqs {
+        let Some(dir) = rule.strip_suffix("/all") else {
+            continue;
+        };
+        if !dir.ends_with(".dir") {
+            continue;
+        }
+        let deps = prereqs
+            .iter()
+            .filter_map(|p| p.strip_suffix("/all"))
+            .filter(|p| p.ends_with(".dir"))
+            .map(|p| paths::cmake_target(&format!("{p}/")))
+            .collect();
+        targets.deps.insert(paths::cmake_target(&format!("{dir}/")), deps);
+    }
+
+    for dir in target_dirs(build_dir, &names)? {
+        let link_txt = format!("{}/link.txt", dir.to_string_lossy());
+        let build = relative_to(&names, read_rules(&[build_dir.join(&dir).join("build.make")])?);
+        let target = paths::cmake_target(&format!("{}/", dir.to_string_lossy()));
+        for (output, prereqs) in build.prereqs {
+            if prereqs.contains(&link_txt) {
+                targets.outputs.insert(output, target.clone());
+            }
+        }
+    }
+    Ok(targets)
 }
 
 /// Decides, file by file, whether make would rebuild it, and records why.
