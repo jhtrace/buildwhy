@@ -2,7 +2,8 @@
 //! which headers cost the most. Works with the Ninja and Unix Makefiles
 //! generators.
 //!
-//! `build_dir` finds the build and its generator. For Ninja, the parsers for
+//! `build_dir` finds the build and its generator, and `presets` reads
+//! CMakePresets.json for `--preset`. For Ninja, the parsers for
 //! ninja's files are `ninja_log`, `explain` and `deps`. For Make, `make`
 //! reads CMake's makefiles (with the help of `makefile`) and `record` keeps
 //! build times. `trace` reads clang's -ftime-trace files. The three reports
@@ -22,6 +23,7 @@ pub mod makefile;
 pub mod ninja;
 pub mod ninja_log;
 pub mod paths;
+pub mod presets;
 pub mod rebuild;
 pub mod record;
 pub mod render;

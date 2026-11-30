@@ -442,3 +442,51 @@ fn record_passes_exit_code_through() {
     assert_eq!(run(&["true", "-o", "x"]), Some(0));
     assert_eq!(run(&["/nonexistent/compiler"]), Some(127));
 }
+
+#[test]
+fn preset_build_with_launcher_in_cache_variables() {
+    // A Make project set up the way `cmake --preset` users do it: the build
+    // dir and the launchers come from CMakePresets.json.
+    let Some(p) = Project::with_make() else { return };
+    let launcher = format!("{};record", env!("CARGO_BIN_EXE_buildwhy"));
+    let presets = serde_json::json!({
+        "version": 3,
+        "configurePresets": [
+            {
+                "name": "base",
+                "hidden": true,
+                "generator": "Unix Makefiles",
+                "binaryDir": "${sourceDir}/out/${presetName}",
+                "cacheVariables": {
+                    "CMAKE_CXX_COMPILER_LAUNCHER": launcher,
+                    "CMAKE_CXX_LINKER_LAUNCHER": launcher
+                }
+            },
+            { "name": "dev", "inherits": "base" }
+        ],
+        "buildPresets": [{ "name": "dev-build", "configurePreset": "dev" }]
+    });
+    fs::write(p.src.join("CMakePresets.json"), presets.to_string()).unwrap();
+    sh(Command::new("cmake")
+        .args(["--preset", "dev"])
+        .current_dir(&p.src));
+    sh(Command::new("cmake")
+        .args(["--build", "--preset", "dev-build"])
+        .current_dir(&p.src));
+
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_buildwhy"))
+            .args(args)
+            .current_dir(&p.src)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let t = run(&["--preset", "dev", "time", "--format", "json"]);
+    assert_eq!(t["steps"], 4, "{t:#}");
+
+    p.touch("src/only_b.h");
+    let r = run(&["--preset", "dev-build", "why", "--format", "json"]);
+    assert_eq!(r["causes"][0]["subject"], "src/only_b.h", "{r:#}");
+}
