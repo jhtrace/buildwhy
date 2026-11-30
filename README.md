@@ -312,7 +312,10 @@ Without `--probe`, buildwhy never runs your build commands. The only things
 it runs are `ninja -n` (a dry run) and `ninja -t deps`. `buildwhy record`
 runs the one command make hands it, nothing else. With `--probe` it runs the
 compile commands from `compile_commands.json` (directly, not through a
-shell), with the output sent to a temporary directory.
+shell), with the output sent to a temporary directory, and only those that
+start with the compiler named in `CMakeCache.txt`. Compiler flags can still
+load plugins or run other programs, so only use `--probe` on a build
+directory you would build yourself.
 
 ## Limitations
 
