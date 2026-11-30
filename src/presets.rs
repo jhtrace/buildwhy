@@ -70,18 +70,44 @@ pub fn binary_dir(source_dir: &Path, name: &str) -> Result<PathBuf, String> {
     let Some(dir) = owner.json["binaryDir"].as_str() else {
         return Err(format!("preset \"{configure}\": binaryDir is not a string"));
     };
-    let generator = preset_with(&presets, &presets.configure, &configure, "generator")?;
-    let macros = Macros {
-        source_dir: &source_dir,
-        // Inherited or not, macros are expanded for the preset being used.
-        file_dir: &presets.configure[&configure].file_dir,
-        preset_name: &configure,
-        generator: generator.and_then(|p| p.json["generator"].as_str()).unwrap_or(""),
-        env: environment(&presets, &configure)?,
-        steps: &presets.steps,
-    };
+    let macros = macros(&presets, &source_dir, &configure)?;
     let dir = expand(dir, &mut |kind, name| macros.value(kind, name))?;
     Ok(paths::clean(&source_dir.join(dir)))
+}
+
+/// The environment variables the configure preset behind `name` sets, with
+/// their macros expanded. `None` means the preset unsets the variable.
+/// CMake only applies them while it configures, so `cmake --build` on its
+/// own needs them passed again.
+pub fn environment_vars(source_dir: &Path, name: &str) -> Result<Vec<(String, Option<String>)>, String> {
+    let source_dir =
+        std::fs::canonicalize(source_dir).map_err(|e| format!("{}: {e}", source_dir.display()))?;
+    let presets = load(&source_dir)?;
+    let configure = configure_preset_name(&presets, name)?;
+    let macros = macros(&presets, &source_dir, &configure)?;
+    let mut vars = Vec::new();
+    for (key, value) in &macros.env {
+        let value = match value {
+            Some(_) => Some(macros.value("env", key)?),
+            None => None,
+        };
+        vars.push((key.clone(), value));
+    }
+    Ok(vars)
+}
+
+/// What the macros of configure preset `configure` expand to.
+fn macros<'a>(presets: &'a Presets, source_dir: &'a Path, configure: &'a str) -> Result<Macros<'a>, String> {
+    let generator = preset_with(presets, &presets.configure, configure, "generator")?;
+    Ok(Macros {
+        source_dir,
+        // Inherited or not, macros are expanded for the preset being used.
+        file_dir: &presets.configure[configure].file_dir,
+        preset_name: configure,
+        generator: generator.and_then(|p| p.json["generator"].as_str()).unwrap_or(""),
+        env: environment(presets, configure)?,
+        steps: &presets.steps,
+    })
 }
 
 /// Read both preset files and everything they include.
@@ -429,6 +455,29 @@ mod tests {
                  { "name": "c", "inherits": ["p1", "p2"], "binaryDir": "b$env{BUILDWHY_TEST_UNSET}" } ] }"#,
         );
         assert_eq!(binary_dir(&src, "c").unwrap(), src.join("b"));
+        assert_eq!(
+            environment_vars(&src, "c").unwrap(),
+            [("BUILDWHY_TEST_UNSET".to_string(), None)]
+        );
+
+        // The environment for the build step, with macros expanded.
+        write(
+            &src,
+            "CMakePresets.json",
+            r#"{ "version": 3, "configurePresets": [
+                 { "name": "e", "binaryDir": "b",
+                   "environment": { "TOOLS": "${sourceDir}/tools", "PATH": "$env{TOOLS}:$penv{PATH}" } } ] }"#,
+        );
+        let vars = environment_vars(&src, "e").unwrap();
+        let tools = src.join("tools").to_string_lossy().into_owned();
+        let path = format!("{tools}:{}", std::env::var("PATH").unwrap_or_default());
+        assert_eq!(
+            vars,
+            [
+                ("PATH".to_string(), Some(path)),
+                ("TOOLS".to_string(), Some(tools))
+            ]
+        );
     }
 
     #[test]

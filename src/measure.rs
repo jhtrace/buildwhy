@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use crate::presets;
+
 /// Marks a directory as made by `buildwhy measure`, so that a later run
 /// may empty it. Nothing else is ever deleted.
 const MARKER: &str = ".buildwhy-measure";
@@ -78,6 +80,16 @@ pub fn run(o: &Options) -> Result<PathBuf, String> {
         .arg(&out)
         .arg("--parallel")
         .arg(o.jobs.max(1).to_string());
+    // CMake applies a preset's environment only while configuring; tools
+    // and custom commands that run during the build need it too.
+    if let Some(name) = o.preset {
+        for (key, value) in presets::environment_vars(&source, name)? {
+            match value {
+                Some(value) => build.env(key, value),
+                None => build.env_remove(key),
+            };
+        }
+    }
     run_step(&mut build, "cmake --build")?;
     eprintln!("buildwhy: the build took {:.1} s", start.elapsed().as_secs_f64());
     Ok(out)
