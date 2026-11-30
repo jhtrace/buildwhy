@@ -73,14 +73,14 @@ pub fn binary_dir(source_dir: &Path, name: &str) -> Result<PathBuf, String> {
     let generator = preset_with(&presets, &presets.configure, &configure, "generator")?;
     let macros = Macros {
         source_dir: &source_dir,
-        // The directory of the file binaryDir is written in.
-        file_dir: &owner.file_dir,
+        // Inherited or not, macros are expanded for the preset being used.
+        file_dir: &presets.configure[&configure].file_dir,
         preset_name: &configure,
         generator: generator.and_then(|p| p.json["generator"].as_str()).unwrap_or(""),
         env: environment(&presets, &configure)?,
         steps: &presets.steps,
     };
-    let dir = expand(dir, &macros)?;
+    let dir = expand(dir, &mut |kind, name| macros.value(kind, name))?;
     Ok(paths::clean(&source_dir.join(dir)))
 }
 
@@ -146,6 +146,11 @@ fn load_file(
         let Some(include) = include.as_str() else {
             continue;
         };
+        // Since version 7 an include can use $penv{}, and no other macro.
+        let include = expand(include, &mut |kind, name| match kind {
+            "penv" => Ok(std::env::var(name).unwrap_or_default()),
+            _ => Err(format!("{}: only $penv{{}} works in include", path.display())),
+        })?;
         load_file(&file_dir.join(include), presets, seen, depth + 1)?;
     }
     Ok(())
@@ -227,7 +232,9 @@ fn parents(preset: &Value) -> Vec<String> {
 
 /// The `environment` of a configure preset, merged with the ones it
 /// inherits. The preset's own values win, then the first parent's, and so on.
-fn environment(presets: &Presets, name: &str) -> Result<BTreeMap<String, String>, String> {
+/// `None` is a variable set to `null`: it hides a value from a parent, and
+/// `$env{}` then reads the real environment.
+fn environment(presets: &Presets, name: &str) -> Result<BTreeMap<String, Option<String>>, String> {
     presets.step()?;
     let Some(preset) = presets.configure.get(name) else {
         return Err(format!("preset \"{name}\" is inherited but doesn't exist"));
@@ -238,11 +245,7 @@ fn environment(presets: &Presets, name: &str) -> Result<BTreeMap<String, String>
         env.extend(environment(presets, parent)?);
     }
     for (key, value) in preset.json["environment"].as_object().into_iter().flatten() {
-        match value.as_str() {
-            Some(value) => env.insert(key.clone(), value.to_string()),
-            // `null` unsets a variable a parent set.
-            None => env.remove(key),
-        };
+        env.insert(key.clone(), value.as_str().map(String::from));
     }
     Ok(env)
 }
@@ -254,7 +257,7 @@ struct Macros<'a> {
     preset_name: &'a str,
     generator: &'a str,
     /// The preset's `environment`, not yet expanded.
-    env: BTreeMap<String, String>,
+    env: BTreeMap<String, Option<String>>,
     steps: &'a Cell<usize>,
 }
 
@@ -277,8 +280,11 @@ impl Macros<'_> {
             ("", "pathListSep") => if cfg!(windows) { ";" } else { ":" }.to_string(),
             // A preset's environment can use macros too.
             ("env", _) => match self.env.get(name) {
-                Some(value) => expand(value, self)?,
-                None => std::env::var(name).unwrap_or_default(),
+                Some(Some(value)) => {
+                    count_step(self.steps)?;
+                    expand(value, &mut |kind, name| self.value(kind, name))?
+                }
+                _ => std::env::var(name).unwrap_or_default(),
             },
             ("penv", _) => std::env::var(name).unwrap_or_default(),
             _ => return Err(format!("unknown macro ${kind}{{{name}}} in preset")),
@@ -286,9 +292,9 @@ impl Macros<'_> {
     }
 }
 
-/// Replace `${name}`, `$env{NAME}` and `$penv{NAME}` in `text`.
-fn expand(text: &str, macros: &Macros) -> Result<String, String> {
-    count_step(macros.steps)?;
+/// Replace `${name}`, `$env{NAME}` and `$penv{NAME}` in `text` with what
+/// `value(kind, name)` returns. `kind` is "", "env" or "penv".
+fn expand(text: &str, value: &mut dyn FnMut(&str, &str) -> Result<String, String>) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('$') {
@@ -298,7 +304,7 @@ fn expand(text: &str, macros: &Macros) -> Result<String, String> {
         let close = rest.find('}');
         match (open, close) {
             (Some(open), Some(close)) if open < close && is_macro_kind(&rest[..open]) => {
-                out.push_str(&macros.value(&rest[..open], &rest[open + 1..close])?);
+                out.push_str(&value(&rest[..open], &rest[open + 1..close])?);
                 rest = &rest[close + 1..];
             }
             // Not a macro: keep the `$` as it is.
@@ -375,13 +381,13 @@ mod tests {
         write(
             &src,
             "CMakePresets.json",
-            r#"{ "version": 4, "include": ["cmake/common.json"] }"#,
+            r#"{ "version": 7, "include": ["$penv{BUILDWHY_TEST_UNSET}cmake/common.json"] }"#,
         );
         write(
             &src.join("cmake"),
             "common.json",
             r#"{ "version": 4, "configurePresets": [
-                 { "name": "common", "hidden": true, "binaryDir": "${fileDir}/../b/${presetName}" } ] }"#,
+                 { "name": "common", "hidden": true, "binaryDir": "${fileDir}/b/${presetName}" } ] }"#,
         );
         write(
             &src,
@@ -391,6 +397,8 @@ mod tests {
                  "buildPresets": [ { "name": "mine-fast", "inherits": "mine-base" },
                                    { "name": "mine-base", "hidden": true, "configurePreset": "mine" } ] }"#,
         );
+        // ${fileDir} is the file of the preset being used, not of the one
+        // binaryDir was inherited from.
         assert_eq!(binary_dir(&src, "mine").unwrap(), src.join("b/mine"));
         assert_eq!(binary_dir(&src, "mine-fast").unwrap(), src.join("b/mine"));
     }
@@ -410,6 +418,17 @@ mod tests {
         );
         let dir = binary_dir(&src, "a").unwrap();
         assert_eq!(dir, src.join("k/y/$$"));
+
+        // The first parent's null wins over a later parent's value.
+        write(
+            &src,
+            "CMakePresets.json",
+            r#"{ "version": 3, "configurePresets": [
+                 { "name": "p1", "hidden": true, "environment": { "BUILDWHY_TEST_UNSET": null } },
+                 { "name": "p2", "hidden": true, "environment": { "BUILDWHY_TEST_UNSET": "x" } },
+                 { "name": "c", "inherits": ["p1", "p2"], "binaryDir": "b$env{BUILDWHY_TEST_UNSET}" } ] }"#,
+        );
+        assert_eq!(binary_dir(&src, "c").unwrap(), src.join("b"));
     }
 
     #[test]
