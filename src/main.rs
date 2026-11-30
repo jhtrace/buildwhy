@@ -108,7 +108,7 @@ struct FullArgs {
     /// Compile a few files again to measure header, precompiled header,
     /// unity build and debug info costs. Needs compile_commands.json
     /// (`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`). Writes nothing to the build
-    /// dir.
+    /// dir, but runs its compile commands: only use it on a build you trust.
     #[arg(long)]
     probe: bool,
     /// How many of the slowest files to compile again.
