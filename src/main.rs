@@ -144,9 +144,14 @@ struct ReportArgs {
 struct HtmlArgs {
     #[command(flatten)]
     report: ReportArgs,
-    /// Where to write the page.
-    #[arg(short, long, default_value = "buildwhy-report.html")]
-    output: PathBuf,
+    /// Where to write the page. Without it, `buildwhy-report.html` goes in
+    /// the current directory, or in the build directory or your home
+    /// directory if the current one can't be written.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Open the page in your browser once it is written.
+    #[arg(long)]
+    open: bool,
     /// Most object files to show in the graph (the slowest ones).
     #[arg(long, default_value_t = 400)]
     graph_objects: usize,
@@ -463,7 +468,40 @@ fn html_report(build: &Build, opts: &Options, args: &HtmlArgs) -> Result<(), Str
     data.insert("graph".into(), json!(graph));
     data.insert("timeline".into(), json!(timeline));
     let page = html::page(&Value::Object(data));
-    std::fs::write(&args.output, page).map_err(|e| format!("{}: {e}", args.output.display()))?;
-    println!("Wrote {}", args.output.display());
+    let path = match &args.output {
+        Some(path) => {
+            html::save(&page, path, false).map_err(|e| format!("{}: {e}", path.display()))?;
+            path.clone()
+        }
+        None => save_somewhere(&page, &build.dir)?,
+    };
+    let path = std::path::absolute(&path).unwrap_or(path);
+    println!("Wrote {}", render::clean(&path.display().to_string()));
+    if args.open
+        && let Err(e) = html::open_in_browser(&path)
+    {
+        eprintln!("Couldn't open a browser: {e}");
+    }
     Ok(())
+}
+
+/// Writes the page to the first default place that works, and says why
+/// the ones before it didn't.
+fn save_somewhere(page: &str, build_dir: &Path) -> Result<PathBuf, String> {
+    let mut failures: Vec<String> = Vec::new();
+    for place in html::default_places(build_dir) {
+        match html::save(page, &place, true) {
+            Ok(()) => {
+                for failure in &failures {
+                    eprintln!("Couldn't write {}", render::clean(failure));
+                }
+                return Ok(place);
+            }
+            Err(e) => failures.push(format!("{}: {e}", place.display())),
+        }
+    }
+    Err(format!(
+        "couldn't write the page anywhere ({}). Pick a place with -o.",
+        failures.join("; ")
+    ))
 }
