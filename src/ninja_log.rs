@@ -4,7 +4,7 @@
 //! `start_ms <tab> end_ms <tab> mtime <tab> output <tab> command_hash`.
 //! Times are milliseconds since the start of that ninja invocation.
 
-use crate::build_log::{BuildLog, LogEntry};
+use crate::build_log::{BuildLog, LogEntry, MAX_MS};
 
 pub fn parse(text: &str) -> Result<BuildLog, String> {
     let mut lines = text.lines();
@@ -32,9 +32,9 @@ pub fn parse(text: &str) -> Result<BuildLog, String> {
                 fields.len()
             ));
         }
-        let number = |s: &str| {
-            s.parse::<u64>()
-                .map_err(|_| format!(".ninja_log line {line_no}: {s:?} is not a number"))
+        let number = |s: &str| match s.parse::<u64>() {
+            Ok(n) if n <= MAX_MS => Ok(n),
+            _ => Err(format!(".ninja_log line {line_no}: {s:?} is not a valid time")),
         };
         entries.push(LogEntry {
             start_ms: number(fields[0])?,
@@ -109,6 +109,8 @@ mod tests {
         assert!(parse("# ninja log v4\n").is_err());
         assert!(parse("# ninja log v5\n1\t2\n").is_err());
         assert!(parse("# ninja log v5\nx\t2\t3\ta\tb\n").is_err());
+        // Times this big would overflow once added up.
+        assert!(parse("# ninja log v5\n0\t18446744073709551615\t1\ta\tb\n").is_err());
     }
 
     #[test]

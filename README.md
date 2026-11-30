@@ -44,12 +44,18 @@ mkdir -p ~/.local/bin && install -m 755 buildwhy-x86_64-unknown-linux-musl/build
 For ARM Linux use `aarch64-unknown-linux-musl`, for macOS
 `aarch64-apple-darwin` or `x86_64-apple-darwin`, and for Windows the
 `x86_64-pc-windows-msvc` zip. `SHA256SUMS` on the same page has the
-checksums (`sha256sum -c SHA256SUMS --ignore-missing`).
+checksums (`sha256sum -c SHA256SUMS --ignore-missing`). Releases from v0.1.1
+on also come with a build attestation, so you can check that a file was
+built by this repository's release workflow:
+
+```sh
+gh attestation verify buildwhy-x86_64-unknown-linux-musl.tar.gz --repo jhtrace/buildwhy
+```
 
 To build it yourself you need Rust 1.88 or newer:
 
 ```sh
-cargo install --git https://github.com/jhtrace/buildwhy
+cargo install --locked --git https://github.com/jhtrace/buildwhy
 ```
 
 For Ninja builds, `ninja` has to be on your `PATH`.

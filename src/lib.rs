@@ -6,8 +6,9 @@
 //! CMakePresets.json for `--preset`. For Ninja, the parsers for
 //! ninja's files are `ninja_log`, `explain` and `deps`. For Make, `make`
 //! reads CMake's makefiles (with the help of `makefile`) and `record` keeps
-//! build times. `trace` reads clang's -ftime-trace files. The three reports
-//! are in `rebuild`, `timing` and `headers`.
+//! build times. `trace` reads clang's -ftime-trace files. Files from the
+//! build dir are read with `files`. The three reports are in `rebuild`,
+//! `timing` and `headers`.
 
 #![forbid(unsafe_code)]
 
@@ -16,6 +17,7 @@ pub mod build_dir;
 pub mod build_log;
 pub mod deps;
 pub mod explain;
+pub mod files;
 pub mod headers;
 pub mod html;
 pub mod make;
