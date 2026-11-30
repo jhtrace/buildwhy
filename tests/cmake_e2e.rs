@@ -101,6 +101,7 @@ impl Project {
         let build = src.join("build");
         let mut c = Command::new("cmake");
         c.arg("-S").arg(&src).arg("-B").arg(&build);
+        c.arg("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON");
         if make {
             let launcher = format!(
                 "-DCMAKE_CXX_COMPILER_LAUNCHER={};record",
@@ -242,6 +243,42 @@ fn full_report_markdown() {
     assert!(md.contains("## Where did the last build's time go?"));
     assert!(md.contains("## Which headers cost the most?"));
     assert!(md.contains("## What to fix first"));
+}
+
+#[test]
+fn full_build_report() {
+    let Some(p) = Project::new("") else { return };
+    let r = json(&["full", "-C", &p.b(), "--format", "json"]);
+    assert_eq!(r["generator"], "ninja");
+    assert_eq!(r["compiles_in_log"], 3, "{r:#}");
+    let path: Vec<&str> = r["critical_path"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["target"].as_str().unwrap())
+        .collect();
+    assert_eq!(path.last(), Some(&"app"), "{r:#}");
+    assert!(r["settings"]["compiler"]["id"].is_string(), "{r:#}");
+}
+
+#[test]
+fn make_full_build_report_with_probe() {
+    let Some(p) = Project::with_make() else { return };
+    let r = json(&["full", "-C", &p.b(), "--probe", "--format", "json"]);
+    assert_eq!(r["generator"], "make");
+    let path: Vec<&str> = r["critical_path"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["target"].as_str().unwrap())
+        .collect();
+    // Make builds core before app starts.
+    assert_eq!(path, ["core", "app"], "{r:#}");
+    let files = r["probe"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3, "{r:#}");
+    // The probe must not touch the build dir's dependency files.
+    let text = buildwhy(&["why", "-C", &p.b()]);
+    assert!(text.contains("up to date"), "{text}");
 }
 
 #[test]
