@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::paths;
+use crate::{files, paths};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Generator {
@@ -63,7 +63,7 @@ fn detect(dir: &Path) -> Result<Option<Generator>, String> {
 
 /// A value from CMakeCache.txt, for example `CMAKE_GENERATOR`.
 fn cache_value(build_dir: &Path, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(build_dir.join("CMakeCache.txt")).ok()?;
+    let text = files::read(&build_dir.join("CMakeCache.txt")).ok()?;
     text.lines().find_map(|line| {
         let (name, value) = line.split_once('=')?;
         let name = name.split(':').next()?;

@@ -13,7 +13,7 @@ use buildwhy::paths::PathCtx;
 use buildwhy::rebuild::{self, RebuildReport};
 use buildwhy::render::{self, Block, Format};
 use buildwhy::timing::{self, TimeReport};
-use buildwhy::{advice, deps, explain, html, make, ninja, ninja_log, presets, record, trace};
+use buildwhy::{advice, deps, explain, files, html, make, ninja, ninja_log, presets, record, trace};
 
 /// Explains why a CMake build (Ninja or Make) rebuilds, where the time goes,
 /// and which headers cost the most. Point it at an existing build directory.
@@ -134,7 +134,8 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("buildwhy: {e}");
+            // Errors can quote preset names and file names from the build.
+            eprintln!("buildwhy: {}", render::clean(&e));
             ExitCode::FAILURE
         }
     }
@@ -186,7 +187,7 @@ fn run(cli: Cli) -> Result<(), String> {
 
 fn read_log(build_dir: &Path, generator: Generator) -> Result<Option<BuildLog>, String> {
     let path = build_dir.join(log_name(generator));
-    match std::fs::read_to_string(&path) {
+    match files::read(&path) {
         Ok(text) => match generator {
             Generator::Ninja => ninja_log::parse(&text).map(Some),
             Generator::Make => Ok(Some(record::parse(&text))),
