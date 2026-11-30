@@ -2,7 +2,7 @@
 //!
 //! Two different costs:
 //! - touching a header recompiles every object file that includes it
-//!   (from .ninja_deps plus the last compile times in .ninja_log);
+//!   (from the dependency info plus the last compile times);
 //! - parsing a header takes time in every file that includes it
 //!   (from clang's -ftime-trace output, if there is any).
 
@@ -11,8 +11,8 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use crate::build_log::BuildLog;
 use crate::deps::DepsEntry;
-use crate::ninja_log::NinjaLog;
 use crate::paths::{self, PathCtx, StepKind};
 use crate::render::{Block, fmt_ms, fmt_ms_f64, plural, table};
 use crate::trace::TraceSummary;
@@ -51,7 +51,7 @@ pub struct Options {
 pub fn analyze(
     deps: &[DepsEntry],
     traces: &[TraceSummary],
-    log: Option<&NinjaLog>,
+    log: Option<&BuildLog>,
     ctx: &PathCtx,
     options: &Options,
 ) -> HeaderReport {
@@ -130,14 +130,10 @@ pub fn analyze(
 
     let mut notes = Vec::new();
     if deps.is_empty() {
-        notes.push(
-            "There is no header dependency data in .ninja_deps. Build the project with ninja first."
-                .to_string(),
-        );
+        notes.push("There is no header dependency data yet. Build the project first.".to_string());
     } else if !has_timing {
         notes.push(
-            "No timing history in .ninja_log, so headers are ranked by how many files include them."
-                .to_string(),
+            "No build times recorded, so headers are ranked by how many files include them.".to_string(),
         );
     }
     if !has_traces {
@@ -259,7 +255,7 @@ mod tests {
              CMakeFiles/app.dir/src/main.cpp.o: #deps 2, deps mtime 1 (VALID)\n    /p/src/main.cpp\n    ../src/b.h\n\n\
              app: #deps 2, deps mtime 1 (VALID)\n    CMakeFiles/app.dir/src/main.cpp.o\n    libcore.a\n\n",
         );
-        let log = NinjaLog::parse(
+        let log = crate::ninja_log::parse(
             "# ninja log v5\n\
              0\t300\t1\tCMakeFiles/core.dir/src/a.cpp.o\th1\n\
              0\t310\t1\tCMakeFiles/app.dir/src/main.cpp.o\th3\n\

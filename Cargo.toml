@@ -3,10 +3,10 @@ name = "buildwhy"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Explain why a CMake + Ninja build rebuilds, where the time goes, and which headers cost the most"
+description = "Explain why a CMake build (Ninja or Make) rebuilds, where the time goes, and which headers cost the most"
 license = "MIT"
 readme = "README.md"
-keywords = ["cmake", "ninja", "build", "cpp", "profiling"]
+keywords = ["cmake", "ninja", "make", "build", "cpp"]
 categories = ["command-line-utilities", "development-tools::build-utils"]
 
 [dependencies]

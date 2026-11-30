@@ -1,12 +1,20 @@
 # buildwhy
 
-CMake + Ninja 프로젝트용 작은 커맨드라인 도구입니다. 빌드 디렉터리를 지정하면 다음을 알려 줍니다.
+Ninja나 Make로 빌드하는 CMake 프로젝트용 작은 커맨드라인 도구입니다. 빌드 디렉터리를 지정하면 다음을 알려 줍니다.
 
 - 다음 빌드에서 무엇이 왜 다시 빌드되는지
 - 마지막 빌드에서 시간이 어디에 쓰였는지
 - 어떤 헤더가 수정하거나 파싱하는 데 가장 비싼지
 
-Ninja가 빌드 디렉터리에 남기는 파일(`.ninja_log`, `.ninja_deps`)과 `ninja -n -d explain` 결과만 읽습니다. CMakeLists.txt를 고치거나 컴파일러를 감쌀 필요가 없습니다. clang `-ftime-trace`를 쓰면 그 결과도 읽습니다.
+Ninja 빌드는 Ninja가 빌드 디렉터리에 남기는 파일(`.ninja_log`, `.ninja_deps`)과 `ninja -n -d explain` 결과를 읽습니다. Make 빌드는 CMake가 만든 makefile과 컴파일러의 `.d` 파일을 읽어서 make처럼 파일 시간을 비교합니다. 어느 쪽인지는 `CMakeCache.txt`를 보고 알아서 고릅니다. clang `-ftime-trace`를 쓰면 그 결과도 읽습니다.
+
+Make는 단계별 빌드 시간을 남기지 않으므로, `time`을 쓰려면 buildwhy를 런처로 지정해서 시간을 기록하게 합니다.
+
+```sh
+cmake -G "Unix Makefiles" -B build \
+  -DCMAKE_CXX_COMPILER_LAUNCHER="buildwhy;record" \
+  -DCMAKE_CXX_LINKER_LAUNCHER="buildwhy;record"
+```
 
 ```sh
 buildwhy                  # 전체 리포트

@@ -1,16 +1,17 @@
 # buildwhy
 
-A small command line tool for CMake + Ninja projects. Point it at a build
-directory and it tells you:
+A small command line tool for CMake projects built with Ninja or Make. Point
+it at a build directory and it tells you:
 
 - why the next build is going to rebuild things,
 - where the last build spent its time,
 - which headers are the most expensive to change or to parse.
 
-It only reads what Ninja already keeps in the build directory (`.ninja_log`,
-`.ninja_deps`) and asks Ninja for a dry run with `-d explain`. You don't need
-to change your CMakeLists.txt or wrap your compiler. If you build with clang
-and `-ftime-trace`, it reads those traces too.
+With Ninja it only reads what Ninja already keeps in the build directory
+(`.ninja_log`, `.ninja_deps`) and asks Ninja for a dry run with `-d explain`.
+With Make it reads the makefiles CMake generated and the compilers'
+dependency files. You don't need to change your CMakeLists.txt. If you build
+with clang and `-ftime-trace`, it reads those traces too.
 
 ```console
 $ touch include/fmt/ranges.h
@@ -29,7 +30,8 @@ forty times.
 
 ## Building
 
-You need a Rust toolchain (1.88 or newer) and `ninja` on your `PATH`.
+You need a Rust toolchain (1.88 or newer). For Ninja builds, `ninja` has to
+be on your `PATH`.
 
 ```sh
 git clone <repo url>
@@ -39,8 +41,9 @@ cargo install --path .
 
 ## Usage
 
-Run it from a build directory configured with `cmake -G Ninja`, or pass the
-directory with `-C`. Without a subcommand you get all three reports.
+Run it from a CMake build directory, or pass the directory with `-C`. It
+reads the generator from `CMakeCache.txt`, so Ninja and Unix Makefiles builds
+work the same way. Without a subcommand you get all three reports.
 
 ```sh
 buildwhy                  # everything
@@ -59,6 +62,7 @@ Options that work everywhere:
 | `--top <n>` | Rows per table, 10 by default. |
 | `--ninja <path>` | Ninja binary to use. |
 
+`why <target>...` only looks at what building those targets would do.
 `why --explain-log <file>` reads saved output of a real
 `ninja -d explain` build instead of doing a dry run (`-` reads stdin). This is
 handy for CI logs. `headers --system` includes system and third-party headers
@@ -77,6 +81,35 @@ in the recompile cost ranking.
 Archives and links that only rerun because their inputs changed are counted
 separately, so the list stays short.
 
+### Make builds
+
+`why` and `headers` work on any CMake Makefiles build after it has been
+built once. buildwhy doesn't run make for this: `make -n` can't see changed
+headers in CMake's makefiles, because CMake only loads header dependencies
+during a real build. Instead buildwhy reads `build.make`, `flags.make`,
+`link.txt` and the compiler's `.d` files (or `depend.make` on older CMake) and
+compares file times the way make does.
+
+Make doesn't log how long each step took, so for `time` (and for the time
+estimates in the other reports) let buildwhy record them. It runs as a
+compiler and linker launcher and writes `.buildwhy_log` in the build
+directory:
+
+```sh
+cmake -G "Unix Makefiles" -B build \
+  -DCMAKE_C_COMPILER_LAUNCHER="buildwhy;record" \
+  -DCMAKE_CXX_COMPILER_LAUNCHER="buildwhy;record" \
+  -DCMAKE_C_LINKER_LAUNCHER="buildwhy;record" \
+  -DCMAKE_CXX_LINKER_LAUNCHER="buildwhy;record"
+make -C build -j8
+buildwhy time -C build
+```
+
+If you already use a launcher like ccache, put it after `record`:
+`"buildwhy;record;ccache"`. The linker launcher needs CMake 3.21 or newer;
+without it you still get compile times. Delete `.buildwhy_log` to start
+over.
+
 ### Parse times with clang
 
 ```sh
@@ -93,18 +126,23 @@ buildwhy -C build --format md >> "$GITHUB_STEP_SUMMARY"
 
 ## How it works
 
-- **why**: runs `ninja -n -d explain`. For each step Ninja prints the first
-  reason it found. A step whose input is rebuilt in the same run is a
-  consequence, everything else is grouped by the file or kind of change. Times
-  come from the last run of each step in `.ninja_log`.
-- **time**: `.ninja_log` has start and end times for every step. buildwhy takes
-  the most recent build that compiled or linked something.
-- **headers**: `ninja -t deps` lists the headers every object file depends on.
-  The recompile cost of a header is the sum of the last compile times of all
-  object files that include it.
+- **why**: with Ninja, runs `ninja -n -d explain`. For each step Ninja prints
+  the first reason it found. With Make, buildwhy follows the targets from
+  `CMakeFiles/Makefile2` into each target's `build.make` and checks every
+  output against its inputs. A newer `flags.make` or `link.txt` means the
+  command changed. A step whose input is rebuilt in the same run is a
+  consequence, everything else is grouped by the file or kind of change.
+  Times come from the last run of each step in the log.
+- **time**: `.ninja_log` (or `.buildwhy_log`) has start and end times for every
+  step. buildwhy takes the most recent build that compiled or linked
+  something.
+- **headers**: `ninja -t deps`, or the `.d` files with Make, list the headers
+  every object file depends on. The recompile cost of a header is the sum of
+  the last compile times of all object files that include it.
 
 buildwhy never runs your build commands. The only things it runs are
-`ninja -n` (a dry run) and `ninja -t deps`.
+`ninja -n` (a dry run) and `ninja -t deps`. `buildwhy record` runs the one
+command make hands it, nothing else.
 
 ## Limitations
 
@@ -117,20 +155,32 @@ buildwhy never runs your build commands. The only things it runs are
 - Time estimates are CPU time from the previous run, not a wall clock
   prediction.
 - Parse times need clang. GCC and MSVC aren't supported for that yet.
+- With Make, `why` shows the newest changed input of each step, where make
+  would list all of them. Custom targets that always run (`add_custom_target`
+  without outputs) aren't listed.
+- With Make, `time` only knows about steps that went through the launcher:
+  compiles and links, not static archives or custom commands. Builds are told
+  apart by the time `make` started, read from a file CMake writes for its
+  progress output.
 
 ## Code layout
 
 | File | |
 | --- | --- |
 | `src/main.rs` | command line options and printing |
+| `src/build_dir.rs` | finding the build dir and its generator |
 | `src/ninja.rs` | running ninja |
-| `src/ninja_log.rs`, `explain.rs`, `deps.rs`, `trace.rs` | parsers for ninja's files and clang traces |
+| `src/ninja_log.rs`, `explain.rs`, `deps.rs` | parsers for ninja's files |
+| `src/make.rs`, `makefile.rs` | what make would rebuild, read from CMake's makefiles |
+| `src/record.rs` | `buildwhy record` and `.buildwhy_log` |
+| `src/build_log.rs` | build steps with times, shared by both |
+| `src/trace.rs` | clang -ftime-trace files |
 | `src/rebuild.rs`, `timing.rs`, `headers.rs` | the three reports |
 | `src/render.rs` | text and Markdown output |
 | `src/paths.rs` | path helpers |
 
 `cargo test` runs the unit tests, plus end-to-end tests that build a small
-CMake project when cmake and ninja are installed.
+CMake project with Ninja and with Make when those are installed.
 
 ## License
 
