@@ -144,6 +144,11 @@ ul.notes { margin: 0; padding-left: 20px; color: var(--muted); }
     <ol class="advice" id="advice"></ol>
   </section>
 
+  <section class="panel" id="full-panel">
+    <h2>Full build: what bounds it, what would help</h2>
+    <div id="full"></div>
+  </section>
+
   <section class="panel">
     <h2>Dependency graph</h2>
     <div class="controls">
@@ -347,6 +352,39 @@ function adviceList() {
       el("div", {}, richText(advice.problem)),
       el("ul", {}, ...advice.fixes.map(fix => el("li", {}, richText(fix))))));
   }
+}
+
+// ------------------------------------------------------------- full build
+
+function fullBuild() {
+  const box = document.getElementById("full");
+  const f = data.full;
+  if (!f || f.error || !f.steps) {
+    box.append(el("p", { class: "muted" }, f && f.error ? f.error : "No full build in the log yet."));
+    return;
+  }
+  box.append(el("p", {},
+    fmtMs(f.wall_ms) + " wall, " + fmtMs(f.cpu_ms) + " CPU, up to " + f.jobs + " steps at once (" +
+    f.cores + " cores), " + f.parallelism.toFixed(1) + "x on average."));
+  if (f.critical_path) {
+    box.append(el("p", {},
+      "Critical path: " + fmtMs(f.critical_path.ms) + " even with unlimited jobs, through " +
+      f.critical_path.steps.map(s => s.target).join(" → ") + "."));
+  }
+  for (const note of f.notes) box.append(el("p", { class: "muted" }, richText(note)));
+  if (!f.advice.length) {
+    box.append(el("p", {}, "Nothing stands out."));
+    return;
+  }
+  const list = el("ol", { class: "advice" });
+  for (const advice of f.advice) {
+    const saving = advice.saving_ms == null ? "" : " (saves about " + fmtMs(advice.saving_ms) + ")";
+    list.append(el("li", {},
+      el("code", {}, advice.subject), saving,
+      el("div", {}, richText(advice.problem)),
+      el("ul", {}, ...advice.fixes.map(fix => el("li", {}, richText(fix))))));
+  }
+  box.append(list);
 }
 
 // ------------------------------------------------------------ header bars
@@ -849,6 +887,7 @@ function graph() {
 
 summary();
 adviceList();
+fullBuild();
 graph();
 rebuildList();
 timeline();

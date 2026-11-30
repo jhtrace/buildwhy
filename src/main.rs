@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -8,12 +9,17 @@ use serde_json::{Map, Value, json};
 use buildwhy::build_dir::{self, Generator};
 use buildwhy::build_log::BuildLog;
 use buildwhy::deps::DepsEntry;
+use buildwhy::fullbuild::{self, FullReport};
 use buildwhy::headers::{self, HeaderReport};
 use buildwhy::paths::PathCtx;
 use buildwhy::rebuild::{self, RebuildReport};
 use buildwhy::render::{self, Block, Format};
+use buildwhy::schedule::Order;
 use buildwhy::timing::{self, TimeReport};
-use buildwhy::{advice, deps, explain, html, make, ninja, ninja_log, presets, record, trace};
+use buildwhy::{
+    advice, compdb, deps, explain, html, make, ninja, ninja_log, presets, probe, record, settings, targets,
+    trace,
+};
 
 /// Explains why a CMake build (Ninja or Make) rebuilds, where the time goes,
 /// and which headers cost the most. Point it at an existing build directory.
@@ -55,9 +61,12 @@ enum Command {
     Time,
     /// Which headers are the most expensive to change and to parse.
     Headers(HeaderArgs),
-    /// All three reports (the default).
+    /// What bounds a full (from scratch) build, and what would make it
+    /// faster, with estimated savings.
+    Full(FullArgs),
+    /// All reports (the default).
     Report(ReportArgs),
-    /// All three reports as one HTML page, with a dependency graph, a
+    /// All reports as one HTML page, with a dependency graph, a
     /// timeline of the last build and charts of the costliest headers.
     Html(HtmlArgs),
     /// Run a compile or link command and log how long it took. Used as a
@@ -94,12 +103,41 @@ struct HeaderArgs {
     no_traces: bool,
 }
 
+#[derive(Args)]
+struct FullArgs {
+    /// Compile a few files again to measure header, precompiled header,
+    /// unity build and debug info costs. Needs compile_commands.json
+    /// (`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`). Writes nothing to the build
+    /// dir.
+    #[arg(long)]
+    probe: bool,
+    /// How many of the slowest files to compile again.
+    #[arg(long, default_value_t = 8)]
+    probe_files: usize,
+    /// How many of the targets with the most compile time to check for
+    /// precompiled headers and unity builds.
+    #[arg(long, default_value_t = 5)]
+    probe_targets: usize,
+}
+
+impl Default for FullArgs {
+    fn default() -> Self {
+        FullArgs {
+            probe: false,
+            probe_files: 8,
+            probe_targets: 5,
+        }
+    }
+}
+
 #[derive(Args, Default)]
 struct ReportArgs {
     #[command(flatten)]
     why: WhyArgs,
     #[command(flatten)]
     headers: HeaderArgs,
+    #[command(flatten)]
+    full: FullArgs,
 }
 
 #[derive(Args)]
@@ -164,6 +202,10 @@ fn run(cli: Cli) -> Result<(), String> {
             let report = time(&build, &opts)?;
             print_report(opts.format, &report, timing::to_blocks(&report));
         }
+        Command::Full(args) => {
+            let report = full(&build, &opts, &args)?;
+            print_report(opts.format, &report, fullbuild::to_blocks(&report));
+        }
         Command::Headers(args) => {
             let report = header_costs(&build, &opts, &args)?;
             print_report(opts.format, &report, headers::to_blocks(&report));
@@ -227,6 +269,65 @@ fn time(build: &Build, opts: &Options) -> Result<TimeReport, String> {
     }
 }
 
+fn full(build: &Build, opts: &Options, args: &FullArgs) -> Result<FullReport, String> {
+    time(build, opts)?;
+    let log = build.log.as_ref().ok_or("no build log")?;
+    let (order, targets) = match build.generator {
+        Generator::Make => (Order::Make, make::targets(&build.dir)),
+        Generator::Ninja => (
+            Order::Ninja,
+            targets::read_build_ninja(&build.dir.join("build.ninja")),
+        ),
+    };
+    let compiles = compdb::read(&build.dir)?;
+    let settings = settings::read(&build.dir, compiles.as_deref());
+    let deps: HashMap<String, HashSet<PathBuf>> = read_deps(build, opts)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| buildwhy::paths::step_kind(&d.output) == buildwhy::paths::StepKind::Compile)
+        .map(|d| {
+            let abs = d.deps.iter().map(|p| build.paths.abs(p)).collect();
+            (d.output, abs)
+        })
+        .collect();
+
+    let probe = if args.probe {
+        let Some(list) = &compiles else {
+            return Err(format!(
+                "--probe needs {} in {}. Configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON.",
+                compdb::FILE,
+                build.dir.display()
+            ));
+        };
+        let compiler = settings
+            .compiler
+            .as_ref()
+            .map_or(buildwhy::settings::CompilerKind::Other, |c| c.kind);
+        let input = probe::Input {
+            compiles: list,
+            compiler,
+            log_ms: &log.latest_durations(),
+            deps: &deps,
+            ctx: &build.paths,
+        };
+        let options = probe::Options {
+            files: args.probe_files,
+            targets: args.probe_targets,
+        };
+        Some(probe::run(&input, &options)?)
+    } else {
+        None
+    };
+    Ok(fullbuild::analyze(fullbuild::Input {
+        log,
+        targets: targets.as_ref().ok(),
+        order,
+        objects_in_build: compiles.as_ref().map_or(0, Vec::len).max(deps.len()),
+        settings,
+        probe,
+    }))
+}
+
 fn read_deps(build: &Build, opts: &Options) -> Result<Vec<DepsEntry>, String> {
     match build.generator {
         Generator::Ninja => Ok(deps::parse(&ninja::deps(&opts.ninja, &build.dir)?)),
@@ -272,12 +373,13 @@ fn print_json(value: &Value) {
     println!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
 }
 
-/// The results of all three reports. If one fails (say there is no
+/// The results of all the reports. If one fails (say there is no
 /// .ninja_log yet), the others are still there.
 struct Reports {
     rebuild: Result<RebuildReport, String>,
     time: Result<TimeReport, String>,
     headers: Result<HeaderReport, String>,
+    full: Result<FullReport, String>,
 }
 
 fn all_reports(build: &Build, opts: &Options, args: &ReportArgs) -> Reports {
@@ -285,10 +387,11 @@ fn all_reports(build: &Build, opts: &Options, args: &ReportArgs) -> Reports {
         rebuild: why(build, opts, &args.why),
         time: time(build, opts),
         headers: header_costs(build, opts, &args.headers),
+        full: full(build, opts, &args.full),
     }
 }
 
-/// All three reports as one JSON object, with an `error` field in place of
+/// All the reports as one JSON object, with an `error` field in place of
 /// a report that failed.
 fn reports_json(build: &Build, r: &Reports) -> Map<String, Value> {
     fn value(result: &Result<impl Serialize, String>) -> Value {
@@ -302,6 +405,7 @@ fn reports_json(build: &Build, r: &Reports) -> Map<String, Value> {
     json.insert("rebuild".into(), value(&r.rebuild));
     json.insert("time".into(), value(&r.time));
     json.insert("headers".into(), value(&r.headers));
+    json.insert("full".into(), value(&r.full));
     json.insert("advice".into(), json!(advice_for(build, r)));
     json
 }
@@ -318,6 +422,7 @@ fn reports_blocks(build: &Build, r: &Reports, verbose: bool) -> Vec<Block> {
     );
     add("time", r.time.as_ref().map(timing::to_blocks));
     add("headers", r.headers.as_ref().map(headers::to_blocks));
+    add("full build", r.full.as_ref().map(fullbuild::to_blocks));
     blocks.extend(advice::to_blocks(&advice_for(build, r)));
     blocks
 }
