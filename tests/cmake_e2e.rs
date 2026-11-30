@@ -244,6 +244,29 @@ fn full_report_markdown() {
 }
 
 #[test]
+fn html_report() {
+    let Some(p) = Project::new("") else { return };
+    p.touch("src/common.h");
+    let out = p.build.join("report.html");
+    buildwhy(&["html", "-C", &p.b(), "-o", out.to_str().unwrap()]);
+    let html = fs::read_to_string(&out).unwrap();
+    let start = html
+        .find(r#"<script type="application/json" id="data">"#)
+        .unwrap();
+    let rest = &html[start..];
+    let data: serde_json::Value =
+        serde_json::from_str(&rest[rest.find('>').unwrap() + 1..rest.find("</script>").unwrap()]).unwrap();
+
+    assert_eq!(data["rebuild"]["causes"][0]["subject"], "src/common.h");
+    assert_eq!(data["timeline"].as_array().unwrap().len(), 5);
+    let nodes = data["graph"]["nodes"].as_array().unwrap();
+    let header = nodes.iter().find(|n| n["name"] == "src/common.h").unwrap();
+    assert_eq!(header["kind"], "header");
+    assert_eq!(header["rebuild"], true);
+    assert!(nodes.iter().any(|n| n["kind"] == "target" && n["name"] == "core"));
+}
+
+#[test]
 fn clang_time_trace() {
     if !have("clang++") {
         eprintln!("skipping: clang++ not installed");
@@ -316,6 +339,9 @@ fn make_header_change_is_grouped_into_one_cause() {
 #[test]
 fn make_option_change_and_missing_output() {
     let Some(p) = Project::with_make() else { return };
+    // make 3.81 (macOS) compares whole seconds. If the new flags.make lands
+    // in the same second as the objects, make won't rebuild them below.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     sh(Command::new("cmake").arg("-DDEMO_FLAG=ON").arg(&p.build));
     let r = json(&["why", "-C", &p.b(), "--format", "json"]);
     let causes = r["causes"].as_array().unwrap();

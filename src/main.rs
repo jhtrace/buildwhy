@@ -7,12 +7,13 @@ use serde_json::{Map, Value, json};
 
 use buildwhy::build_dir::{self, Generator};
 use buildwhy::build_log::BuildLog;
+use buildwhy::deps::DepsEntry;
 use buildwhy::headers::{self, HeaderReport};
 use buildwhy::paths::PathCtx;
 use buildwhy::rebuild::{self, RebuildReport};
 use buildwhy::render::{self, Block, Format};
 use buildwhy::timing::{self, TimeReport};
-use buildwhy::{deps, explain, make, ninja, ninja_log, record, trace};
+use buildwhy::{deps, explain, html, make, ninja, ninja_log, record, trace};
 
 /// Explains why a CMake build (Ninja or Make) rebuilds, where the time goes,
 /// and which headers cost the most. Point it at an existing build directory.
@@ -52,6 +53,9 @@ enum Command {
     Headers(HeaderArgs),
     /// All three reports (the default).
     Report(ReportArgs),
+    /// All three reports as one HTML page, with a dependency graph, a
+    /// timeline of the last build and charts of the costliest headers.
+    Html(HtmlArgs),
     /// Run a compile or link command and log how long it took. Used as a
     /// CMake compiler launcher to get build times for Make builds.
     Record {
@@ -92,6 +96,21 @@ struct ReportArgs {
     why: WhyArgs,
     #[command(flatten)]
     headers: HeaderArgs,
+}
+
+#[derive(Args)]
+struct HtmlArgs {
+    #[command(flatten)]
+    report: ReportArgs,
+    /// Where to write the page.
+    #[arg(short, long, default_value = "buildwhy-report.html")]
+    output: PathBuf,
+    /// Most object files to show in the graph (the slowest ones).
+    #[arg(long, default_value_t = 400)]
+    graph_objects: usize,
+    /// Most headers to show in the graph (the costliest ones).
+    #[arg(long, default_value_t = 60)]
+    graph_headers: usize,
 }
 
 /// Everything the reports need about the build directory.
@@ -140,7 +159,17 @@ fn run(cli: Cli) -> Result<(), String> {
             let report = header_costs(&build, &opts, &args)?;
             print_report(opts.format, &report, headers::to_blocks(&report));
         }
-        Command::Report(args) => full_report(&build, &opts, &args),
+        Command::Report(args) => {
+            let reports = all_reports(&build, &opts, &args);
+            match opts.format {
+                Format::Json => print_json(&Value::Object(reports_json(&build, &reports))),
+                _ => {
+                    let blocks = reports_blocks(&build, &reports, args.why.verbose);
+                    print!("{}", render::render(&blocks, opts.format));
+                }
+            }
+        }
+        Command::Html(args) => html_report(&build, &opts, &args)?,
         Command::Record { .. } => unreachable!("handled in main"),
     }
     Ok(())
@@ -189,11 +218,15 @@ fn time(build: &Build, opts: &Options) -> Result<TimeReport, String> {
     }
 }
 
+fn read_deps(build: &Build, opts: &Options) -> Result<Vec<DepsEntry>, String> {
+    match build.generator {
+        Generator::Ninja => Ok(deps::parse(&ninja::deps(&opts.ninja, &build.dir)?)),
+        Generator::Make => make::deps(&build.dir),
+    }
+}
+
 fn header_costs(build: &Build, opts: &Options, args: &HeaderArgs) -> Result<HeaderReport, String> {
-    let deps = match build.generator {
-        Generator::Ninja => deps::parse(&ninja::deps(&opts.ninja, &build.dir)?),
-        Generator::Make => make::deps(&build.dir)?,
-    };
+    let deps = read_deps(build, opts)?;
     let traces = if args.no_traces {
         Vec::new()
     } else {
@@ -230,38 +263,77 @@ fn print_json(value: &Value) {
     println!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
 }
 
-/// All three reports. If one fails (say there is no .ninja_log yet), the
-/// others still print.
-fn full_report(build: &Build, opts: &Options, args: &ReportArgs) {
-    let mut blocks = vec![Block::Title(format!("buildwhy report: {}", build.dir.display()))];
+/// The results of all three reports. If one fails (say there is no
+/// .ninja_log yet), the others are still there.
+struct Reports {
+    rebuild: Result<RebuildReport, String>,
+    time: Result<TimeReport, String>,
+    headers: Result<HeaderReport, String>,
+}
+
+fn all_reports(build: &Build, opts: &Options, args: &ReportArgs) -> Reports {
+    Reports {
+        rebuild: why(build, opts, &args.why),
+        time: time(build, opts),
+        headers: header_costs(build, opts, &args.headers),
+    }
+}
+
+/// All three reports as one JSON object, with an `error` field in place of
+/// a report that failed.
+fn reports_json(build: &Build, r: &Reports) -> Map<String, Value> {
+    fn value(result: &Result<impl Serialize, String>) -> Value {
+        match result {
+            Ok(report) => json!(report),
+            Err(e) => json!({ "error": e }),
+        }
+    }
     let mut json = Map::new();
     json.insert("build_dir".into(), json!(build.dir));
+    json.insert("rebuild".into(), value(&r.rebuild));
+    json.insert("time".into(), value(&r.time));
+    json.insert("headers".into(), value(&r.headers));
+    json
+}
 
-    let mut add = |name: &str, result: Result<(Value, Vec<Block>), String>| match result {
-        Ok((value, section)) => {
-            json.insert(name.into(), value);
-            blocks.extend(section);
-        }
-        Err(e) => {
-            json.insert(name.into(), json!({ "error": e }));
-            blocks.push(Block::Para(format!("({name}: {e})")));
-        }
+fn reports_blocks(build: &Build, r: &Reports, verbose: bool) -> Vec<Block> {
+    let mut blocks = vec![Block::Title(format!("buildwhy report: {}", build.dir.display()))];
+    let mut add = |name: &str, result: Result<Vec<Block>, &String>| match result {
+        Ok(section) => blocks.extend(section),
+        Err(e) => blocks.push(Block::Para(format!("({name}: {e})"))),
     };
     add(
         "rebuild",
-        why(build, opts, &args.why).map(|r| (json!(r), rebuild::to_blocks(&r, args.why.verbose))),
+        r.rebuild.as_ref().map(|r| rebuild::to_blocks(r, verbose)),
     );
-    add(
-        "time",
-        time(build, opts).map(|r| (json!(r), timing::to_blocks(&r))),
-    );
-    add(
-        "headers",
-        header_costs(build, opts, &args.headers).map(|r| (json!(r), headers::to_blocks(&r))),
-    );
+    add("time", r.time.as_ref().map(timing::to_blocks));
+    add("headers", r.headers.as_ref().map(headers::to_blocks));
+    blocks
+}
 
-    match opts.format {
-        Format::Json => print_json(&Value::Object(json)),
-        _ => print!("{}", render::render(&blocks, opts.format)),
-    }
+fn html_report(build: &Build, opts: &Options, args: &HtmlArgs) -> Result<(), String> {
+    let reports = all_reports(build, opts, &args.report);
+    let limits = html::Limits {
+        objects: args.graph_objects,
+        headers: args.graph_headers,
+        include_system: args.report.headers.system,
+    };
+    // Already read once for the headers report; a failure shows up there.
+    let deps = read_deps(build, opts).unwrap_or_default();
+    let graph = html::graph(
+        &deps,
+        build.log.as_ref(),
+        reports.rebuild.as_ref().ok(),
+        &build.paths,
+        &limits,
+    );
+    let timeline = build.log.as_ref().map(html::timeline).unwrap_or_default();
+
+    let mut data = reports_json(build, &reports);
+    data.insert("graph".into(), json!(graph));
+    data.insert("timeline".into(), json!(timeline));
+    let page = html::page(&Value::Object(data));
+    std::fs::write(&args.output, page).map_err(|e| format!("{}: {e}", args.output.display()))?;
+    println!("Wrote {}", args.output.display());
+    Ok(())
 }

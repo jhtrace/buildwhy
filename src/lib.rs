@@ -15,6 +15,7 @@ pub mod build_log;
 pub mod deps;
 pub mod explain;
 pub mod headers;
+pub mod html;
 pub mod make;
 pub mod makefile;
 pub mod ninja;
