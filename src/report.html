@@ -623,7 +623,7 @@ function graph() {
       reach = Math.max(reach, Math.hypot(m.x - n.x, m.y - n.y, view.threeD ? m.z - n.z : 0));
     }
     const room = Math.min(size.width, size.height) / 2 * 0.85;
-    goal.zoom = Math.max(fitZoom, Math.min(fitZoom * 4, room / reach));
+    goal.zoom = Math.min(fitZoom * 4, room / reach);
   }
 
   const colors = {};
@@ -815,6 +815,8 @@ function graph() {
       select(found[0]);
       return;
     }
+    selected = null;
+    flyTo(null);
     highlight = new Set(found.map(n => n.index));
     details.textContent = found.length + " matching nodes";
   });
