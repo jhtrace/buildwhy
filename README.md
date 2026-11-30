@@ -51,6 +51,7 @@ buildwhy why              # what will rebuild and why (builds nothing)
 buildwhy why -v           # same, with every affected file listed
 buildwhy time             # the last build: slowest steps, time per target
 buildwhy headers          # headers ranked by recompile cost and parse time
+buildwhy html             # everything as one HTML page with pictures
 ```
 
 Options that work everywhere:
@@ -67,6 +68,23 @@ Options that work everywhere:
 `ninja -d explain` build instead of doing a dry run (`-` reads stdin). This is
 handy for CI logs. `headers --system` includes system and third-party headers
 in the recompile cost ranking.
+
+### HTML report
+
+`buildwhy html` writes `buildwhy-report.html` (change it with `-o`). It is
+one file with no outside scripts or fonts, so it opens offline and can be kept
+as a CI artifact. It has:
+
+- a graph of headers, object files and targets. Node size is compile time
+  (for a header, the time to recompile everything that includes it), and a red
+  ring marks what the next build will redo. Click a node to see what it
+  touches, search by name, or switch to a 3D view.
+- a timeline of the last build, one row per parallel job
+- bar charts of the headers that cost the most to touch and to parse
+- the `why` causes and the notes from all three reports
+
+On big projects the graph keeps the 400 slowest object files and the 60
+costliest headers. `--graph-objects` and `--graph-headers` change that.
 
 ### What `why` can tell apart
 
@@ -177,6 +195,7 @@ command make hands it, nothing else.
 | `src/trace.rs` | clang -ftime-trace files |
 | `src/rebuild.rs`, `timing.rs`, `headers.rs` | the three reports |
 | `src/render.rs` | text and Markdown output |
+| `src/html.rs`, `report.html` | the HTML report and its page template |
 | `src/paths.rs` | path helpers |
 
 `cargo test` runs the unit tests, plus end-to-end tests that build a small

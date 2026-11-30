@@ -1,0 +1,269 @@
+//! `buildwhy html`: all three reports as one HTML page with pictures: a
+//! graph of headers, object files and targets, a timeline of the last
+//! build, and bar charts of the costliest headers.
+//!
+//! The page is a single file with the script and styles inlined, so it
+//! opens offline and can be attached to a CI run. The data goes into the
+//! page as JSON and the script only ever puts it into the page as text.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::build_log::BuildLog;
+use crate::deps::DepsEntry;
+use crate::paths::{self, PathCtx, StepKind};
+use crate::rebuild::RebuildReport;
+use crate::timing;
+
+const TEMPLATE: &str = include_str!("report.html");
+const DATA_MARKER: &str = "__BUILDWHY_DATA__";
+
+/// Limits that keep the graph readable (and the page fast) on big projects.
+pub struct Limits {
+    pub objects: usize,
+    pub headers: usize,
+    pub include_system: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeKind {
+    Header,
+    Object,
+    Target,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Node {
+    pub name: String,
+    pub kind: NodeKind,
+    /// Compile time for objects, the sum over its objects for targets, and
+    /// the cost of recompiling everything that includes it for headers.
+    pub ms: u64,
+    /// Rebuilt by the next build (from the `why` report).
+    pub rebuild: bool,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    /// Pairs of indexes into `nodes`: header -> object, object -> target.
+    pub links: Vec<[usize; 2]>,
+    /// Objects and headers left out because of the limits.
+    pub hidden_objects: usize,
+    pub hidden_headers: usize,
+}
+
+/// One step of the last build, for the timeline.
+#[derive(Debug, Serialize)]
+pub struct Bar {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub output: String,
+    pub target: String,
+    pub kind: StepKind,
+}
+
+pub fn graph(
+    deps: &[DepsEntry],
+    log: Option<&BuildLog>,
+    rebuild: Option<&RebuildReport>,
+    ctx: &PathCtx,
+    limits: &Limits,
+) -> Graph {
+    let durations = log.map(|l| l.latest_durations()).unwrap_or_default();
+    let (rebuilt_outputs, changed_files) = rebuild.map(rebuild_sets).unwrap_or_default();
+
+    // The slowest objects first, so the limit drops the cheap ones.
+    let mut objects: Vec<&DepsEntry> = deps
+        .iter()
+        .filter(|d| paths::step_kind(&d.output) == StepKind::Compile)
+        .collect();
+    objects.sort_by_key(|d| std::cmp::Reverse(durations.get(&d.output).copied().unwrap_or(0)));
+    let hidden_objects = objects.len().saturating_sub(limits.objects);
+    objects.truncate(limits.objects);
+
+    let mut g = Graph {
+        hidden_objects,
+        ..Graph::default()
+    };
+    let mut targets: HashMap<String, usize> = HashMap::new();
+    // Header path -> (shown name, objects that include it).
+    let mut headers: HashMap<PathBuf, (String, Vec<usize>)> = HashMap::new();
+
+    for entry in &objects {
+        let ms = durations.get(&entry.output).copied().unwrap_or(0);
+        let rebuild = rebuilt_outputs.contains(entry.output.as_str());
+        let object = g.nodes.len();
+        g.nodes.push(Node {
+            name: entry.output.clone(),
+            kind: NodeKind::Object,
+            ms,
+            rebuild,
+        });
+
+        let target_name = paths::cmake_target(&entry.output);
+        let target = *targets.entry(target_name.clone()).or_insert_with(|| {
+            g.nodes.push(Node {
+                name: target_name,
+                kind: NodeKind::Target,
+                ms: 0,
+                rebuild: false,
+            });
+            g.nodes.len() - 1
+        });
+        g.nodes[target].ms += ms;
+        g.nodes[target].rebuild |= rebuild;
+        g.links.push([object, target]);
+
+        for dep in &entry.deps {
+            if paths::is_source_file(dep) || !(limits.include_system || ctx.is_project(dep)) {
+                continue;
+            }
+            let (_, includers) = headers
+                .entry(ctx.abs(dep))
+                .or_insert_with(|| (ctx.display(dep), Vec::new()));
+            // The same header can be listed twice under different spellings.
+            if includers.last() != Some(&object) {
+                includers.push(object);
+            }
+        }
+    }
+
+    let cost = |includers: &[usize]| -> u64 { includers.iter().map(|&i| g.nodes[i].ms).sum() };
+    let mut headers: Vec<(String, Vec<usize>, u64)> = headers
+        .into_values()
+        .map(|(name, includers)| {
+            let ms = cost(&includers);
+            (name, includers, ms)
+        })
+        .collect();
+    headers.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.len().cmp(&a.1.len())).then(a.0.cmp(&b.0)));
+    g.hidden_headers = headers.len().saturating_sub(limits.headers);
+    headers.truncate(limits.headers);
+
+    for (name, includers, ms) in headers {
+        let header = g.nodes.len();
+        g.nodes.push(Node {
+            rebuild: changed_files.contains(&name),
+            name,
+            kind: NodeKind::Header,
+            ms,
+        });
+        for object in includers {
+            g.links.push([header, object]);
+        }
+    }
+    g
+}
+
+/// Outputs the next build reruns, and the changed files that cause it (as
+/// shown by `PathCtx::display`).
+fn rebuild_sets(r: &RebuildReport) -> (HashSet<&str>, HashSet<String>) {
+    let mut outputs: HashSet<&str> = r.downstream.iter().map(String::as_str).collect();
+    let mut changed = HashSet::new();
+    for cause in &r.causes {
+        outputs.extend(cause.outputs.iter().map(String::as_str));
+        changed.extend(cause.subject.clone());
+    }
+    (outputs, changed)
+}
+
+pub fn timeline(log: &BuildLog) -> Vec<Bar> {
+    let (steps, _) = timing::last_build(log);
+    let start = steps.iter().map(|s| s.start_ms).min().unwrap_or(0);
+    steps
+        .iter()
+        .map(|step| Bar {
+            start_ms: step.start_ms.saturating_sub(start),
+            end_ms: step.end_ms.saturating_sub(start),
+            output: step.outputs[0].clone(),
+            target: paths::cmake_target(&step.outputs[0]),
+            kind: paths::step_kind(&step.outputs[0]),
+        })
+        .collect()
+}
+
+/// The finished page, with `data` (all reports, the graph and the timeline)
+/// built in.
+pub fn page(data: &Value) -> String {
+    TEMPLATE.replacen(DATA_MARKER, &json_for_script(data), 1)
+}
+
+/// JSON that is safe inside a `<script>` element. File names can contain
+/// anything, and a `</script>` in one would end the element early. In JSON
+/// these characters only show up inside strings, where `\u` escapes mean
+/// the same thing.
+fn json_for_script(data: &Value) -> String {
+    data.to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(output: &str, deps: &[&str]) -> DepsEntry {
+        DepsEntry {
+            output: output.into(),
+            deps: deps.iter().map(|d| d.to_string()).collect(),
+            stale: false,
+        }
+    }
+
+    #[test]
+    fn graph_links_headers_objects_and_targets() {
+        let ctx = PathCtx::new("/p/build".into(), Some("/p".into()));
+        let deps = vec![
+            entry(
+                "CMakeFiles/core.dir/a.cpp.o",
+                &["../a.cpp", "../common.h", "/usr/include/stdio.h"],
+            ),
+            entry("CMakeFiles/core.dir/b.cpp.o", &["../b.cpp", "../common.h"]),
+            entry("libcore.a", &["CMakeFiles/core.dir/a.cpp.o"]),
+        ];
+        let log = crate::ninja_log::parse(
+            "# ninja log v5\n0\t300\t1\tCMakeFiles/core.dir/a.cpp.o\th1\n0\t200\t1\tCMakeFiles/core.dir/b.cpp.o\th2\n",
+        )
+        .unwrap();
+        let limits = Limits {
+            objects: 10,
+            headers: 10,
+            include_system: false,
+        };
+        let g = graph(&deps, Some(&log), None, &ctx, &limits);
+
+        let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "CMakeFiles/core.dir/a.cpp.o",
+                "core",
+                "CMakeFiles/core.dir/b.cpp.o",
+                "common.h"
+            ]
+        );
+        assert_eq!(g.nodes[1].ms, 500);
+        assert_eq!(g.nodes[3].ms, 500);
+        assert_eq!(g.links, [[0, 1], [2, 1], [3, 0], [3, 2]]);
+
+        let small = Limits { objects: 1, ..limits };
+        let g = graph(&deps, Some(&log), None, &ctx, &small);
+        assert_eq!(g.hidden_objects, 1);
+        assert_eq!(g.nodes.len(), 3);
+    }
+
+    #[test]
+    fn file_names_cannot_close_the_script() {
+        let html = page(&json!({ "name": "</script><img src=x onerror=alert(1)>&" }));
+        assert!(!html.contains("</script><img"));
+        assert!(html.contains("\\u003c/script\\u003e\\u003cimg src=x onerror=alert(1)\\u003e\\u0026"));
+        assert!(!html.contains(DATA_MARKER));
+    }
+}
