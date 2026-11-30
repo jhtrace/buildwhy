@@ -75,10 +75,11 @@ in the recompile cost ranking.
 one file with no outside scripts or fonts, so it opens offline and can be kept
 as a CI artifact. It has:
 
-- a graph of headers, object files and targets. Node size is compile time
-  (for a header, the time to recompile everything that includes it), and a red
-  ring marks what the next build will redo. Click a node to see what it
-  touches, search by name, or switch to a 3D view.
+- a 3D graph of headers, object files and targets (2D is one click away).
+  Node size is compile time (for a header, the time to recompile everything
+  that includes it), and a red ring marks what the next build will redo. Drag
+  to turn it, scroll to zoom, and click a node (or search for it) to fly to it
+  with everything it touches lit up. Esc or "Reset view" goes back.
 - a timeline of the last build, one row per parallel job
 - bar charts of the headers that cost the most to touch and to parse
 - what to fix first (see below)
