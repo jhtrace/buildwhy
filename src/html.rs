@@ -254,17 +254,26 @@ pub fn save(page: &str, path: &Path, only_replace_reports: bool) -> io::Result<(
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    // `create_new` fails on anything already there, a symlink included.
-    let written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .and_then(|mut file| file.write_all(page.as_bytes()))
+    // `create_new` fails on anything already there, a symlink included, so
+    // `temp` is only ours (and only ours to clean up) once this succeeds.
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let written = file
+        .write_all(page.as_bytes())
+        .and_then(|()| keep_permissions(path, &file))
         .and_then(|()| fs::rename(&temp, path));
     if written.is_err() {
         let _ = fs::remove_file(&temp);
     }
     written
+}
+
+/// Gives the new file the permissions of the regular file it replaces, so
+/// a report someone made private stays private.
+fn keep_permissions(old: &Path, new: &fs::File) -> io::Result<()> {
+    match fs::symlink_metadata(old) {
+        Ok(meta) if meta.is_file() => new.set_permissions(meta.permissions()),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `path` is a regular file that starts like one of our pages.
@@ -419,6 +428,24 @@ mod tests {
             assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
             assert!(is_report(&link));
         }
+
+        // A private report stays private.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&report, fs::Permissions::from_mode(0o600)).unwrap();
+            save(&page, &report, true).unwrap();
+            assert_eq!(fs::metadata(&report).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        // A file in the way of the temporary name isn't touched.
+        let temp = dir
+            .path()
+            .join(format!(".{DEFAULT_NAME}.{}.tmp", std::process::id()));
+        fs::write(&temp, "not ours").unwrap();
+        assert!(save(&page, &report, true).is_err());
+        assert_eq!(fs::read_to_string(&temp).unwrap(), "not ours");
+        fs::remove_file(&temp).unwrap();
 
         // No temporary files are left behind.
         let names: Vec<_> = fs::read_dir(dir.path())
