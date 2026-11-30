@@ -399,6 +399,35 @@ fn make_time_and_headers() {
 }
 
 #[test]
+fn header_with_spaces_in_its_path() {
+    for project in [Project::new(""), Project::with_make()] {
+        let Some(p) = project else { continue };
+        // make 3.81 (macOS) compares whole seconds; make sure the edited
+        // a.cpp is newer than its object.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::create_dir_all(p.src.join("src/my dir")).unwrap();
+        fs::write(p.src.join("src/my dir/a b.h"), "#pragma once\n").unwrap();
+        fs::write(
+            p.src.join("src/a.cpp"),
+            "#include \"common.h\"\n#include \"my dir/a b.h\"\nint a() { return common(); }\n",
+        )
+        .unwrap();
+        p.build();
+        p.touch("src/my dir/a b.h");
+
+        let r = json(&["why", "-C", &p.b(), "--format", "json"]);
+        let causes = r["causes"].as_array().unwrap();
+        assert_eq!(causes.len(), 1, "{r:#}");
+        assert_eq!(causes[0]["subject"], "src/my dir/a b.h");
+        assert_eq!(causes[0]["outputs"][0], "CMakeFiles/core.dir/src/a.cpp.o");
+
+        let h = json(&["headers", "-C", &p.b(), "--format", "json"]);
+        let touch = h["costly_to_touch"].as_array().unwrap();
+        assert!(touch.iter().any(|x| x["path"] == "src/my dir/a b.h"), "{h:#}");
+    }
+}
+
+#[test]
 fn record_passes_exit_code_through() {
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_buildwhy"))
