@@ -1,4 +1,6 @@
-//! `buildwhy why`: group ninja's explain output into a short list of causes.
+//! `buildwhy why`: group the reasons for rebuilding into a short list of causes.
+//! The reasons come from `ninja -d explain` (see `explain`) or, for Make
+//! builds, from comparing file times (see `make`).
 //!
 //! Ninja prints one reason per step it wants to run. Many of those reasons
 //! are the same thing seen from different steps (one header touched, forty
@@ -10,8 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
+use crate::build_log::BuildLog;
 use crate::explain::Explain;
-use crate::ninja_log::NinjaLog;
 use crate::paths::{self, PathCtx, StepKind};
 use crate::render::{Block, fmt_ms, plural};
 
@@ -53,14 +55,14 @@ pub struct Cause {
     pub hint: Option<String>,
     pub outputs: Vec<String>,
     pub targets: Vec<TargetCount>,
-    /// CPU time the affected steps took last time, from .ninja_log.
+    /// CPU time the affected steps took last time, from the build log.
     pub est_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RebuildReport {
     pub up_to_date: bool,
-    /// Set when build.ninja is out of date, so CMake runs first.
+    /// Set when build.ninja or the Makefile is out of date, so CMake runs first.
     pub cmake_rerun_because: Option<String>,
     pub causes: Vec<Cause>,
     /// Steps that rerun only because one of their inputs is rebuilt.
@@ -82,7 +84,7 @@ enum GroupKey {
     Other(String),
 }
 
-pub fn analyze(events: &[Explain], ctx: &PathCtx, log: Option<&NinjaLog>) -> RebuildReport {
+pub fn analyze(events: &[Explain], ctx: &PathCtx, log: Option<&BuildLog>) -> RebuildReport {
     let durations = log.map(|l| l.latest_durations()).unwrap_or_default();
     let dirty = dirty_nodes(events);
 
@@ -93,8 +95,8 @@ pub fn analyze(events: &[Explain], ctx: &PathCtx, log: Option<&NinjaLog>) -> Reb
 
     for event in events {
         let (key, output) = match event {
-            Explain::InputNewer { output, input } if is_build_ninja(output) => {
-                // CMake regenerates build.ninja; keep the first trigger.
+            Explain::InputNewer { output, input } if is_build_file(output) => {
+                // CMake regenerates the build files; keep the first trigger.
                 if cmake_rerun_because.is_none() {
                     cmake_rerun_because = Some(ctx.display(input));
                 }
@@ -161,20 +163,20 @@ pub fn analyze(events: &[Explain], ctx: &PathCtx, log: Option<&NinjaLog>) -> Reb
     let mut notes = Vec::new();
     if cmake_rerun_because.is_some() {
         notes.push(
-            "build.ninja is out of date, so CMake runs first and a dry run can't see past that. \
+            "The build files are out of date, so CMake runs first, and buildwhy can't see past that. \
              Build once, then run buildwhy again for the full list."
                 .to_string(),
         );
     }
     if causes.len() > 1 {
         notes.push(
-            "Ninja only reports the first reason it finds per step, so a step listed under one cause \
+            "Only the first reason found for each step is shown, so a step listed under one cause \
              can be affected by another one too."
                 .to_string(),
         );
     }
     if log.is_none() {
-        notes.push("No .ninja_log found, so there are no time estimates.".to_string());
+        notes.push("No build times recorded, so there are no time estimates.".to_string());
     } else if est_total_ms > 0 {
         notes.push(
             "Times are the CPU time these steps took last time. Wall time is lower with parallel jobs."
@@ -212,8 +214,8 @@ fn dirty_nodes(events: &[Explain]) -> HashSet<&str> {
     dirty
 }
 
-fn is_build_ninja(path: &str) -> bool {
-    path == "build.ninja" || path.ends_with("/build.ninja")
+fn is_build_file(path: &str) -> bool {
+    path == "build.ninja" || path.ends_with("/build.ninja") || path == "Makefile"
 }
 
 /// Phony targets CMake always generates.
@@ -264,8 +266,9 @@ fn make_cause(key: GroupKey, outputs: Vec<String>, ctx: &PathCtx, durations: &Ha
             );
             cause.hint = Some(format!(
                 "Usually caused by editing CMAKE_<LANG>_FLAGS or target_compile_options/definitions, \
-                 flipping an option(), or changing CMAKE_BUILD_TYPE. `ninja -t commands {}` prints \
-                 the current command.",
+                 flipping an option(), or changing CMAKE_BUILD_TYPE. With Ninja, \
+                 `ninja -t commands {}` prints the current command. With Make, the flags are in the \
+                 target's flags.make and the link command in link.txt.",
                 cause.outputs.first().map_or("<output>", String::as_str)
             ));
         }
@@ -479,8 +482,8 @@ mod tests {
         PathCtx::new("/p/build".into(), Some("/p".into()))
     }
 
-    fn log() -> NinjaLog {
-        NinjaLog::parse(
+    fn log() -> BuildLog {
+        crate::ninja_log::parse(
             "# ninja log v5\n\
              0\t300\t1\tCMakeFiles/core.dir/src/a.cpp.o\th1\n\
              0\t310\t1\tCMakeFiles/app.dir/src/main.cpp.o\th3\n\
