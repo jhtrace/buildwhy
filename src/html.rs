@@ -257,9 +257,8 @@ pub fn save(page: &str, path: &Path, only_replace_reports: bool) -> io::Result<(
     // `create_new` fails on anything already there, a symlink included, so
     // `temp` is only ours (and only ours to clean up) once this succeeds.
     let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
-    let written = file
-        .write_all(page.as_bytes())
-        .and_then(|()| keep_permissions(path, &file))
+    let written = keep_permissions(path, &file)
+        .and_then(|()| file.write_all(page.as_bytes()))
         .and_then(|()| fs::rename(&temp, path));
     if written.is_err() {
         let _ = fs::remove_file(&temp);
