@@ -13,7 +13,7 @@ use buildwhy::paths::PathCtx;
 use buildwhy::rebuild::{self, RebuildReport};
 use buildwhy::render::{self, Block, Format};
 use buildwhy::timing::{self, TimeReport};
-use buildwhy::{deps, explain, html, make, ninja, ninja_log, record, trace};
+use buildwhy::{advice, deps, explain, html, make, ninja, ninja_log, record, trace};
 
 /// Explains why a CMake build (Ninja or Make) rebuilds, where the time goes,
 /// and which headers cost the most. Point it at an existing build directory.
@@ -293,6 +293,7 @@ fn reports_json(build: &Build, r: &Reports) -> Map<String, Value> {
     json.insert("rebuild".into(), value(&r.rebuild));
     json.insert("time".into(), value(&r.time));
     json.insert("headers".into(), value(&r.headers));
+    json.insert("advice".into(), json!(advice_for(build, r)));
     json
 }
 
@@ -308,7 +309,16 @@ fn reports_blocks(build: &Build, r: &Reports, verbose: bool) -> Vec<Block> {
     );
     add("time", r.time.as_ref().map(timing::to_blocks));
     add("headers", r.headers.as_ref().map(headers::to_blocks));
+    blocks.extend(advice::to_blocks(&advice_for(build, r)));
     blocks
+}
+
+fn advice_for(build: &Build, r: &Reports) -> Vec<advice::Advice> {
+    advice::suggest(
+        r.time.as_ref().ok(),
+        r.headers.as_ref().ok(),
+        build.generator == Generator::Make,
+    )
 }
 
 fn html_report(build: &Build, opts: &Options, args: &HtmlArgs) -> Result<(), String> {

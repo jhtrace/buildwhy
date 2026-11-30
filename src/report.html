@@ -104,6 +104,11 @@ code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wra
 }
 #details { margin-top: 10px; min-height: 1.5em; }
 .causes { margin: 0; padding-left: 20px; }
+.advice { margin: 0; padding-left: 20px; }
+.advice > li { margin-bottom: 14px; }
+.advice > li > code:first-child { font-weight: 600; }
+.advice ul { margin: 6px 0 0; padding-left: 18px; }
+.advice ul li { margin-bottom: 4px; }
 .causes li { margin-bottom: 10px; }
 .bars { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto; gap: 6px 12px; align-items: center; }
 .bars .bar { height: 14px; border-radius: 0 4px 4px 0; min-width: 2px; }
@@ -123,6 +128,12 @@ ul.notes { margin: 0; padding-left: 20px; color: var(--muted); }
   <h1>buildwhy report</h1>
   <div class="muted" id="build-dir"></div>
   <div class="stats" id="stats"></div>
+
+  <section class="panel">
+    <h2>What to fix first</h2>
+    <p class="muted">Ordered by how much time is at stake, from the numbers below.</p>
+    <ol class="advice" id="advice"></ol>
+  </section>
 
   <section class="panel">
     <h2>Dependency graph</h2>
@@ -309,6 +320,22 @@ function rebuildList() {
   if (r.downstream.length) {
     box.append(el("p", { class: "muted" },
       r.downstream.length + " more steps rerun because one of their inputs is rebuilt."));
+  }
+}
+
+// ------------------------------------------------------------- advice
+
+function adviceList() {
+  const list = document.getElementById("advice");
+  if (!data.advice.length) {
+    list.replaceWith(el("p", {}, "Nothing stands out."));
+    return;
+  }
+  for (const advice of data.advice) {
+    list.append(el("li", {},
+      el("code", {}, advice.subject),
+      el("div", {}, richText(advice.problem)),
+      el("ul", {}, ...advice.fixes.map(fix => el("li", {}, richText(fix))))));
   }
 }
 
@@ -747,6 +774,7 @@ function graph() {
 }
 
 summary();
+adviceList();
 graph();
 rebuildList();
 timeline();
