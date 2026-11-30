@@ -360,7 +360,16 @@ fn make_time_and_headers() {
     p.build();
     let t = json(&["time", "-C", &p.b(), "--format", "json"]);
     assert_eq!(t["runs_in_log"], 2, "{t:#}");
-    assert_eq!(t["steps"], 2, "{t:#}");
+    // b.cpp.o, and usually the link of app. Make 3.81 on macOS compares
+    // whole seconds, so it can skip the relink in a fast test.
+    let slowest = t["slowest"].as_array().unwrap();
+    assert!(
+        slowest
+            .iter()
+            .any(|s| s["output"] == "CMakeFiles/core.dir/src/b.cpp.o"),
+        "{t:#}"
+    );
+    assert!(t["steps"].as_u64().unwrap() <= 2, "{t:#}");
 }
 
 #[test]
