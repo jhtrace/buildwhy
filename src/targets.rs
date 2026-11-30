@@ -77,10 +77,15 @@ pub fn from_build_ninja(text: &str) -> Targets {
     }
     for (_, inputs, target) in &links {
         for input in inputs {
-            if let Some(dep) = targets.outputs.get(input)
-                && dep != target
-            {
-                let dep = dep.clone();
+            // Another target's library, or an object file of another
+            // target (an OBJECT library, which has no link step).
+            let dep = match targets.outputs.get(input) {
+                Some(dep) => dep.clone(),
+                None if paths::step_kind(input) == paths::StepKind::Compile => paths::cmake_target(input),
+                None => continue,
+            };
+            if &dep != target {
+                targets.deps.entry(dep.clone()).or_default();
                 targets.deps.entry(target.clone()).or_default().insert(dep);
             }
         }
@@ -181,7 +186,7 @@ build lib/libcore.a: CXX_STATIC_LIBRARY_LINKER__core_Debug lib/CMakeFiles/core.d
     lib/CMakeFiles/core.dir/c.cc.o || libbase.a
   OBJECT_DIR = lib/CMakeFiles/core.dir
 
-build my$ app: CXX_EXECUTABLE_LINKER__my_app_Debug CMakeFiles/my_app.dir/m.cc.o | lib/libcore.a libbase.a
+build my$ app: CXX_EXECUTABLE_LINKER__my_app_Debug CMakeFiles/my_app.dir/m.cc.o CMakeFiles/objs.dir/o.cc.o | lib/libcore.a libbase.a
   OBJECT_DIR = CMakeFiles/my_app.dir
 ";
 
@@ -195,8 +200,9 @@ build my$ app: CXX_EXECUTABLE_LINKER__my_app_Debug CMakeFiles/my_app.dir/m.cc.o 
         assert_eq!(t.deps["core"], BTreeSet::from(["base".to_string()]));
         assert_eq!(
             t.deps["my_app"],
-            BTreeSet::from(["base".to_string(), "core".to_string()])
+            BTreeSet::from(["base".to_string(), "core".to_string(), "objs".to_string()])
         );
+        assert!(t.deps["objs"].is_empty());
         assert_eq!(t.target_of("my app"), "my_app");
         assert_eq!(t.target_of("CMakeFiles/base.dir/b.cc.o"), "base");
     }

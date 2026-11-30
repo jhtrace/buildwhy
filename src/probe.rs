@@ -494,7 +494,7 @@ fn source_ext(c: &Compile) -> String {
 /// The compile command without its source file, output, dependency file
 /// and other flags that would write files, and without `-Werror`.
 pub fn base_args(c: &Compile) -> Vec<String> {
-    const WITH_VALUE: &[&str] = &["-o", "-MF", "-MT", "-MQ", "--serialize-diagnostics"];
+    const WITH_VALUE: &[&str] = &["-o", "-MF", "-MT", "-MQ", "-MJ", "--serialize-diagnostics"];
     const ALONE: &[&str] = &["-c", "-MD", "-MMD", "-MP", "-Werror"];
     let mut out = Vec::new();
     let mut iter = c.args.iter();
@@ -506,6 +506,7 @@ pub fn base_args(c: &Compile) -> Vec<String> {
             || arg.starts_with("-ftime-trace")
             || arg.starts_with("-save-temps")
             || (arg.starts_with("-o") && arg.len() > 2)
+            || (arg.starts_with("-MJ") && arg.len() > 3)
             || paths::resolve(&c.dir, arg) == c.file
         {
             continue;
