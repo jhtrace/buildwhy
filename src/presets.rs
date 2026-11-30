@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::paths;
+use crate::{files, paths};
 
 const FILES: [&str; 2] = ["CMakePresets.json", "CMakeUserPresets.json"];
 
@@ -120,7 +120,7 @@ fn load_file(
     if !seen.insert(path.clone()) {
         return Ok(());
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = files::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let json: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let file_dir = path.parent().unwrap_or(Path::new("/")).to_path_buf();
 

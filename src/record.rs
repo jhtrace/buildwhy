@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::build_log::{BuildLog, LogEntry};
+use crate::build_log::{BuildLog, LogEntry, MAX_MS};
 use crate::paths;
 
 pub const LOG_FILE: &str = ".buildwhy_log";
@@ -137,7 +137,7 @@ pub fn parse(text: &str) -> BuildLog {
     for (_, mut steps) in builds {
         steps.sort_by_key(|(start, end, _)| (*end, *start));
         let first = steps.iter().map(|(start, _, _)| *start).min().unwrap_or(0);
-        let run = steps
+        let run: Vec<LogEntry> = steps
             .into_iter()
             .map(|(start, end, output)| LogEntry {
                 start_ms: start - first,
@@ -146,8 +146,11 @@ pub fn parse(text: &str) -> BuildLog {
                 hash: output.clone(),
                 output,
             })
+            .filter(|e| e.end_ms <= MAX_MS)
             .collect();
-        log.runs.push(run);
+        if !run.is_empty() {
+            log.runs.push(run);
+        }
     }
     log
 }
@@ -211,5 +214,14 @@ mod tests {
             ("app", 295, 395)
         );
         assert_eq!(log.latest_durations()["a.o"], 100);
+    }
+
+    #[test]
+    fn drops_impossible_times() {
+        let log = parse("1\t1000\t1100\ta.o\n1\t1000\t18446744073709551615\tb.o\n");
+        assert_eq!(log.runs.len(), 1);
+        assert_eq!(log.runs[0].len(), 1);
+        assert_eq!(log.runs[0][0].output, "a.o");
+        assert!(parse("1\t0\t18446744073709551615\tb.o\n").runs.is_empty());
     }
 }

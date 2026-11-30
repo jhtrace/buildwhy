@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-/// Trace files bigger than this are skipped. Real ones are a few MB.
-const MAX_TRACE_BYTES: u64 = 256 * 1024 * 1024;
+use crate::{files, render};
 
 #[derive(Debug, Default, Clone)]
 pub struct TraceSummary {
@@ -67,7 +66,9 @@ pub fn parse(file: &Path, text: &str) -> Option<TraceSummary> {
 /// Normally there is one event per header (include guards), but a header
 /// without guards shows up every time it's included, so times are added.
 fn add_time(summary: &mut TraceSummary, header: PathBuf, us: u64) {
-    *summary.source_us.entry(header).or_default() += us;
+    let total = summary.source_us.entry(header).or_default();
+    // Saturating, since the times come straight from the file.
+    *total = total.saturating_add(us);
 }
 
 /// Find and parse all clang time traces under `dir`.
@@ -106,17 +107,16 @@ fn is_trace_candidate(path: &Path) -> bool {
         && (path.with_extension("o").is_file() || path.with_extension("obj").is_file())
 }
 
+/// Real traces are a few MB. Bigger files are skipped with a message.
 fn read_trace(path: &Path) -> Option<TraceSummary> {
-    let size = std::fs::metadata(path).ok()?.len();
-    if size > MAX_TRACE_BYTES {
-        eprintln!(
-            "buildwhy: skipping {} ({} MB, too big to be a trace)",
-            path.display(),
-            size / 1024 / 1024
-        );
-        return None;
-    }
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = match files::read(path) {
+        Ok(text) => text,
+        Err(e) => {
+            let name = render::clean(&path.display().to_string());
+            eprintln!("buildwhy: skipping {name}: {e}");
+            return None;
+        }
+    };
     parse(path, &text)
 }
 
@@ -151,6 +151,16 @@ mod tests {
         let s = parse(Path::new("a.json"), text).unwrap();
         assert_eq!(s.source_us[&PathBuf::from("/p/a.h")], 300);
         assert_eq!(s.source_us[&PathBuf::from("/p/b.h")], 100);
+    }
+
+    #[test]
+    fn huge_times_do_not_overflow() {
+        let text = r#"{"traceEvents":[
+          {"ph":"X","dur":18446744073709551615,"name":"Source","args":{"detail":"/p/a.h"}},
+          {"ph":"X","dur":5,"name":"Source","args":{"detail":"/p/a.h"}}
+        ]}"#;
+        let s = parse(Path::new("a.json"), text).unwrap();
+        assert_eq!(s.source_us[&PathBuf::from("/p/a.h")], u64::MAX);
     }
 
     #[test]
