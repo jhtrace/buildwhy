@@ -105,7 +105,10 @@ as a CI artifact. It has:
   with everything it touches lit up. The panel next to the graph lists what
   the node is linked to, costliest first, and each row opens to show the next
   level down (a header's targets, then their object files). Click a row to
-  jump to that node. Esc or "Reset view" goes back.
+  jump to that node. With nothing picked, the panel shows the whole build:
+  wall and CPU time, then every target, slowest first, opening down to its
+  files and their headers. The biggest nodes carry their times as labels. Esc
+  or "Reset view" goes back.
 - a timeline of the last build, one row per parallel job
 - bar charts of the headers that cost the most to touch and to parse
 - what to fix first (see below)

@@ -300,6 +300,11 @@ fn reports_json(build: &Build, r: &Reports) -> Map<String, Value> {
     }
     let mut json = Map::new();
     json.insert("build_dir".into(), json!(build.dir));
+    let generator = match build.generator {
+        Generator::Ninja => "ninja",
+        Generator::Make => "make",
+    };
+    json.insert("generator".into(), json!(generator));
     json.insert("rebuild".into(), value(&r.rebuild));
     json.insert("time".into(), value(&r.time));
     json.insert("headers".into(), value(&r.headers));
