@@ -1,6 +1,6 @@
 [package]
 name = "buildwhy"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 rust-version = "1.88"
 description = "Explain why a CMake build (Ninja or Make) rebuilds, where the time goes, and which headers cost the most"

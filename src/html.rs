@@ -7,7 +7,9 @@
 //! page as JSON and the script only ever puts it into the page as text.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -20,6 +22,9 @@ use crate::timing;
 
 const TEMPLATE: &str = include_str!("report.html");
 const DATA_MARKER: &str = "__BUILDWHY_DATA__";
+
+/// The page's name when no `-o` is given.
+pub const DEFAULT_NAME: &str = "buildwhy-report.html";
 
 /// Limits that keep the graph readable (and the page fast) on big projects.
 pub struct Limits {
@@ -214,6 +219,95 @@ pub fn page(data: &Value) -> String {
     TEMPLATE.replacen(DATA_MARKER, &json_for_script(data), 1)
 }
 
+/// Where the page goes when no `-o` is given, in order: the current
+/// directory, the build directory, then the home directory. Not /tmp or a
+/// hidden directory, because browsers installed as snaps can't read those.
+pub fn default_places(build_dir: &Path) -> Vec<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let mut dirs = vec![PathBuf::from("."), build_dir.to_path_buf()];
+    dirs.extend(home.map(PathBuf::from));
+    let mut places: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        // The same directory can come up twice, e.g. when run from the build dir.
+        let dir = fs::canonicalize(&dir).unwrap_or(dir);
+        let place = dir.join(DEFAULT_NAME);
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    places
+}
+
+/// Writes the page to `path`. The page goes into a new file next to it
+/// first and is then renamed over `path`, so a symlink at `path` is
+/// replaced rather than followed, and a failed write leaves the old file.
+///
+/// With `only_replace_reports`, an existing file at `path` is only replaced
+/// if it is an earlier report, so a default location never clobbers a file
+/// the user put there.
+pub fn save(page: &str, path: &Path, only_replace_reports: bool) -> io::Result<()> {
+    if only_replace_reports && fs::symlink_metadata(path).is_ok() && !is_report(path) {
+        return Err(io::Error::new(
+            ErrorKind::AlreadyExists,
+            "a file that isn't a buildwhy report is already there",
+        ));
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    // `create_new` fails on anything already there, a symlink included, so
+    // `temp` is only ours (and only ours to clean up) once this succeeds.
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let written = keep_permissions(path, &file)
+        .and_then(|()| file.write_all(page.as_bytes()))
+        .and_then(|()| fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+/// Gives the new file the permissions of the regular file it replaces, so
+/// a report someone made private stays private.
+fn keep_permissions(old: &Path, new: &fs::File) -> io::Result<()> {
+    match fs::symlink_metadata(old) {
+        Ok(meta) if meta.is_file() => new.set_permissions(meta.permissions()),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `path` is a regular file that starts like one of our pages.
+fn is_report(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let mut start = Vec::new();
+    meta.is_file()
+        && fs::File::open(path)
+            .and_then(|f| f.take(1024).read_to_end(&mut start))
+            .is_ok()
+        && String::from_utf8_lossy(&start).contains("<title>buildwhy report</title>")
+}
+
+/// Opens `path` in the default browser. Doesn't wait for the browser.
+pub fn open_in_browser(path: &Path) -> io::Result<()> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        // Not `cmd /c start`, which would read `&` and `^` in the path.
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))
+}
+
 /// JSON that is safe inside a `<script>` element. File names can contain
 /// anything, and a `</script>` in one would end the element early. In JSON
 /// these characters only show up inside strings, where `\u` escapes mean
@@ -300,5 +394,79 @@ mod tests {
         assert!(!html.contains("</script><img"));
         assert!(html.contains("\\u003c/script\\u003e\\u003cimg src=x onerror=alert(1)\\u003e\\u0026"));
         assert!(!html.contains(DATA_MARKER));
+    }
+    #[test]
+    fn saving_never_clobbers_or_follows_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join(DEFAULT_NAME);
+        let page = page(&json!({}));
+
+        // A new file, then an earlier report, are both fine.
+        save(&page, &report, true).unwrap();
+        save(&page, &report, true).unwrap();
+        assert!(is_report(&report));
+
+        // Someone else's file is left alone at a default place, but `-o`
+        // still replaces it.
+        let mine = dir.path().join("notes.html");
+        fs::write(&mine, "my notes").unwrap();
+        assert!(save(&page, &mine, true).is_err());
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "my notes");
+        save(&page, &mine, false).unwrap();
+        assert!(is_report(&mine));
+
+        // A symlink is replaced, not written through.
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target.txt");
+            fs::write(&target, "keep").unwrap();
+            let link = dir.path().join("link.html");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(save(&page, &link, true).is_err());
+            save(&page, &link, false).unwrap();
+            assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+            assert!(is_report(&link));
+        }
+
+        // A private report stays private.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&report, fs::Permissions::from_mode(0o600)).unwrap();
+            save(&page, &report, true).unwrap();
+            assert_eq!(fs::metadata(&report).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        // A file in the way of the temporary name isn't touched.
+        let temp = dir
+            .path()
+            .join(format!(".{DEFAULT_NAME}.{}.tmp", std::process::id()));
+        fs::write(&temp, "not ours").unwrap();
+        assert!(save(&page, &report, true).is_err());
+        assert_eq!(fs::read_to_string(&temp).unwrap(), "not ours");
+        fs::remove_file(&temp).unwrap();
+
+        // No temporary files are left behind.
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(
+            names.iter().all(|n| !n.to_string_lossy().ends_with(".tmp")),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn default_places_are_tried_in_order_without_repeats() {
+        let dir = tempfile::tempdir().unwrap();
+        let places = default_places(Path::new("."));
+        assert_eq!(places[0], fs::canonicalize(".").unwrap().join(DEFAULT_NAME));
+        assert_ne!(places.get(1), Some(&places[0]));
+        let places = default_places(dir.path());
+        assert_eq!(
+            places[1],
+            fs::canonicalize(dir.path()).unwrap().join(DEFAULT_NAME)
+        );
     }
 }
