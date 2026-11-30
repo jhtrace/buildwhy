@@ -252,15 +252,30 @@ fn target_dirs(build_dir: &Path, names: &[PathBuf]) -> Result<Vec<PathBuf>, Stri
         .collect())
 }
 
-/// Adds `depend.make`, `compiler_depend.make` and every `.d` file in the
-/// target directory. The `.d` files are there right after the first build;
-/// CMake only copies them into compiler_depend.make on the next one.
+/// Adds the header dependencies from the target directory. The compiler's
+/// `.d` files are the newest: CMake only copies them into
+/// `compiler_depend.make` on the next build. So an object's `.d` file wins,
+/// and `compiler_depend.make` / `depend.make` (older CMake) fill in objects
+/// that don't have one.
 fn read_depfiles(build_dir: &Path, target_dir: &Path, rules: &mut Rules) -> Result<(), String> {
     let dir = build_dir.join(target_dir);
-    let mut files = vec![dir.join("depend.make"), dir.join("compiler_depend.make")];
-    find_d_files(&dir, &mut files);
-    for file in files.iter().filter(|f| f.is_file()) {
-        rules.add(&read(file)?);
+    let mut fresh = Rules::default();
+    let mut d_files = Vec::new();
+    find_d_files(&dir, &mut d_files);
+    for file in &d_files {
+        fresh.add(&read(file)?);
+    }
+    let mut cached = Rules::default();
+    for file in [dir.join("depend.make"), dir.join("compiler_depend.make")] {
+        if file.is_file() {
+            cached.add(&read(&file)?);
+        }
+    }
+    for (target, prereqs) in cached.prereqs {
+        fresh.prereqs.entry(target).or_insert(prereqs);
+    }
+    for (target, prereqs) in fresh.prereqs {
+        rules.prereqs.entry(target).or_default().extend(prereqs);
     }
     Ok(())
 }
@@ -298,7 +313,12 @@ fn cmake_rerun_cause(build_dir: &Path) -> Option<String> {
             false => mtime(p).unwrap_or(SystemTime::UNIX_EPOCH),
         })
         .min()?;
-    cmake_list(&text, "CMAKE_MAKEFILE_DEPENDS")
+    let depends = cmake_list(&text, "CMAKE_MAKEFILE_DEPENDS");
+    // A deleted CMake file also makes CMake re-run (and usually fail).
+    if let Some(missing) = depends.iter().find(|p| mtime(p).is_none()) {
+        return Some(missing.clone());
+    }
+    depends
         .into_iter()
         .filter_map(|p| Some((mtime(&p)?, p)))
         .filter(|(t, _)| *t > oldest_output)
