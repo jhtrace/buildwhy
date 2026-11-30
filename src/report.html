@@ -75,6 +75,15 @@ code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wra
   color: var(--text);
 }
 .controls label { white-space: nowrap; }
+.controls button {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted); }
 .legend i {
   display: inline-block;
@@ -139,7 +148,8 @@ ul.notes { margin: 0; padding-left: 20px; color: var(--muted); }
     <h2>Dependency graph</h2>
     <div class="controls">
       <input type="search" id="search" placeholder="Find a file or target">
-      <label><input type="checkbox" id="three-d"> 3D</label>
+      <label><input type="checkbox" id="three-d" checked> 3D</label>
+      <button type="button" id="reset-view">Reset view</button>
       <label><input type="checkbox" id="only-rebuild"> Highlight the next rebuild</label>
     </div>
     <div class="legend">
@@ -147,7 +157,7 @@ ul.notes { margin: 0; padding-left: 20px; color: var(--muted); }
       <span><i style="background: var(--object)"></i>object file</span>
       <span><i style="background: var(--header)"></i>header</span>
       <span><i class="ring"></i>rebuilt by the next build</span>
-      <span>Size is compile time (for headers: recompile cost). Drag to move, scroll to zoom, click a node to see what it touches.</span>
+      <span>Size is compile time (for headers: recompile cost). Drag to turn it (shift-drag to move), scroll to zoom, click a node to fly to it and see what it touches.</span>
     </div>
     <div class="chart">
       <canvas id="graph"></canvas>
@@ -514,7 +524,13 @@ function graph() {
   const biggest = (kind, count) => nodes.filter(n => n.kind === kind).sort((a, b) => b.ms - a.ms).slice(0, count);
   const labelled = new Set([...biggest("target", 12), ...biggest("header", 8)]);
 
-  const view = { zoom: 1, panX: 0, panY: 0, yaw: 0, pitch: 0, threeD: false };
+  // The camera looks at `focus` (a point in the layout). `goal` is where it
+  // is heading; each frame moves the camera part of the way there, which
+  // gives the smooth fly-to when a node is clicked.
+  const view = { zoom: 1, panX: 0, panY: 0, yaw: 0, pitch: 0.3, threeD: true, focus: { x: 0, y: 0, z: 0 } };
+  const goal = { zoom: 1, panX: 0, panY: 0, node: null };
+  let fitZoom = 1;
+  let selected = null;
   let alpha = 1;
   let hovered = null;
   let highlight = null; // a Set of node indexes, or null for "everything"
@@ -555,12 +571,14 @@ function graph() {
   function project(width, height) {
     const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
     const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+    const f = view.focus;
     for (const n of nodes) {
-      const z = view.threeD ? n.z : 0;
-      const x1 = n.x * cy - z * sy;
-      const z1 = n.x * sy + z * cy;
-      const y1 = n.y * cp - z1 * sp;
-      const z2 = n.y * sp + z1 * cp;
+      const x = n.x - f.x, y = n.y - f.y;
+      const z = view.threeD ? n.z - f.z : 0;
+      const x1 = x * cy - z * sy;
+      const z1 = x * sy + z * cy;
+      const y1 = y * cp - z1 * sp;
+      const z2 = y * sp + z1 * cp;
       const perspective = view.threeD ? 700 / (700 + z2) : 1;
       n.depth = z2;
       n.scale = perspective * view.zoom;
@@ -575,8 +593,37 @@ function graph() {
     const xs = nodes.map(n => Math.abs(n.x)).sort((a, b) => a - b);
     const ys = nodes.map(n => Math.abs(n.y)).sort((a, b) => a - b);
     const at95 = list => list[Math.floor((list.length - 1) * 0.95)] + 20;
-    view.zoom = Math.min(width / 2 / at95(xs), height / 2 / at95(ys));
-    view.panX = view.panY = 0;
+    fitZoom = Math.min(width / 2 / at95(xs), height / 2 / at95(ys));
+    view.zoom = goal.zoom = fitZoom;
+    view.panX = view.panY = goal.panX = goal.panY = 0;
+  }
+
+  // Move the camera a step towards the goal.
+  function moveCamera() {
+    const step = 0.12;
+    const target = goal.node || { x: 0, y: 0, z: 0 };
+    for (const axis of ["x", "y", "z"]) view.focus[axis] += (target[axis] - view.focus[axis]) * step;
+    view.zoom += (goal.zoom - view.zoom) * step;
+    view.panX += (goal.panX - view.panX) * step;
+    view.panY += (goal.panY - view.panY) * step;
+  }
+
+  // Fly to a node and zoom in as far as its lit neighbours still fit on
+  // screen. Without a node, go back to the whole graph.
+  function flyTo(n) {
+    goal.node = n;
+    goal.panX = goal.panY = 0;
+    if (!n) {
+      goal.zoom = fitZoom;
+      return;
+    }
+    let reach = 40;
+    for (const i of highlight || []) {
+      const m = nodes[i];
+      reach = Math.max(reach, Math.hypot(m.x - n.x, m.y - n.y, view.threeD ? m.z - n.z : 0));
+    }
+    const room = Math.min(size.width, size.height) / 2 * 0.85;
+    goal.zoom = Math.min(fitZoom * 4, room / reach);
   }
 
   const colors = {};
@@ -627,9 +674,11 @@ function graph() {
         ctx.strokeStyle = colors.rebuild;
         ctx.stroke();
       }
-      if (n === hovered) {
+      if (n === hovered || n === selected) {
         ctx.lineWidth = 2;
         ctx.strokeStyle = colors.text;
+        ctx.beginPath();
+        ctx.arc(n.sx, n.sy, r + (n === selected ? 5 : 0), 0, 2 * Math.PI);
         ctx.stroke();
       }
       n.screenRadius = r;
@@ -647,7 +696,9 @@ function graph() {
 
   function frame() {
     if (alpha > 0.01) simulate();
-    if (view.threeD && !dragging) view.yaw += 0.003;
+    // Turn slowly on its own until the user picks something.
+    if (view.threeD && !dragging && !selected) view.yaw += 0.003;
+    moveCamera();
     draw();
     requestAnimationFrame(frame);
   }
@@ -672,20 +723,27 @@ function graph() {
   }
 
   function select(n) {
+    selected = n;
     if (!n) {
       highlight = null;
       details.textContent = "";
+      flyTo(null);
       return;
     }
     highlight = new Set([n.index, ...neighbors[n.index]]);
     // For a header, also show the targets its objects belong to.
     if (n.kind === "header") {
-      for (const o of neighbors[n.index]) for (const t of neighbors[o]) highlight.add(t);
+      for (const o of neighbors[n.index]) {
+        for (const t of neighbors[o]) if (nodes[t].kind === "target") highlight.add(t);
+      }
     }
     details.replaceChildren(...describe(n).map((line, i) => i ? " · " + line : el("code", {}, line)));
+    flyTo(n);
   }
 
   function highlightRebuild() {
+    selected = null;
+    flyTo(null);
     const lit = new Set();
     nodes.forEach((n, i) => n.rebuild && lit.add(i));
     for (const [a, b] of links) {
@@ -711,6 +769,8 @@ function graph() {
       } else {
         view.panX += dx;
         view.panY += dy;
+        goal.panX += dx;
+        goal.panY += dy;
       }
       dragging.x = event.offsetX;
       dragging.y = event.offsetY;
@@ -737,11 +797,11 @@ function graph() {
     event.preventDefault();
     const factor = Math.exp(-event.deltaY * 0.0015);
     // Zoom around the mouse pointer.
-    const cx = event.offsetX - size.width / 2 - view.panX;
-    const cy = event.offsetY - size.height / 2 - view.panY;
-    view.panX -= cx * (factor - 1);
-    view.panY -= cy * (factor - 1);
-    view.zoom *= factor;
+    const cx = event.offsetX - size.width / 2 - goal.panX;
+    const cy = event.offsetY - size.height / 2 - goal.panY;
+    goal.panX -= cx * (factor - 1);
+    goal.panY -= cy * (factor - 1);
+    goal.zoom *= factor;
   }, { passive: false });
 
   document.getElementById("search").addEventListener("input", event => {
@@ -750,16 +810,30 @@ function graph() {
       select(null);
       return;
     }
-    const found = new Set();
-    nodes.forEach((n, i) => n.name.toLowerCase().includes(query) && found.add(i));
-    highlight = found;
-    details.textContent = found.size + " matching nodes";
+    const found = nodes.filter(n => n.name.toLowerCase().includes(query));
+    if (found.length === 1) {
+      select(found[0]);
+      return;
+    }
+    selected = null;
+    flyTo(null);
+    highlight = new Set(found.map(n => n.index));
+    details.textContent = found.length + " matching nodes";
   });
   document.getElementById("three-d").addEventListener("change", event => {
     view.threeD = event.target.checked;
     view.pitch = view.threeD ? 0.3 : 0;
     view.yaw = 0;
   });
+  function resetView() {
+    document.getElementById("only-rebuild").checked = false;
+    document.getElementById("search").value = "";
+    select(null);
+    view.pitch = view.threeD ? 0.3 : 0;
+    view.yaw = 0;
+  }
+  document.getElementById("reset-view").addEventListener("click", resetView);
+  document.addEventListener("keydown", event => event.key === "Escape" && resetView());
   document.getElementById("only-rebuild").addEventListener("change", event => {
     if (event.target.checked) highlightRebuild();
     else select(null);
