@@ -19,6 +19,10 @@ pub struct TraceSummary {
 }
 
 /// Returns `None` if the text is not a clang time trace.
+///
+/// Older clang writes each `Source` event as one complete event (`"ph":"X"`
+/// with a `dur`). Clang 19 and newer write a begin event (`"ph":"b"`) and an
+/// end event (`"ph":"e"`) with the same `id` instead.
 pub fn parse(file: &Path, text: &str) -> Option<TraceSummary> {
     let json: Value = serde_json::from_str(text).ok()?;
     let events = json.get("traceEvents")?.as_array()?;
@@ -26,22 +30,44 @@ pub fn parse(file: &Path, text: &str) -> Option<TraceSummary> {
         file: file.to_path_buf(),
         source_us: HashMap::new(),
     };
+    // Begin events waiting for their end event: id -> (header, start time).
+    let mut open: HashMap<u64, (PathBuf, u64)> = HashMap::new();
+
     for event in events {
         if event.get("name").and_then(Value::as_str) != Some("Source") {
             continue;
         }
-        let Some(header) = event.pointer("/args/detail").and_then(Value::as_str) else {
-            continue;
-        };
-        let duration = event.get("dur").and_then(Value::as_u64).unwrap_or(0);
-        // Normally one event per header (include guards), but a header
-        // without guards shows up every time it's included.
-        *summary
-            .source_us
-            .entry(crate::paths::clean(Path::new(header)))
-            .or_default() += duration;
+        let phase = event.get("ph").and_then(Value::as_str).unwrap_or("");
+        let time = event.get("ts").and_then(Value::as_u64).unwrap_or(0);
+        let id = event.get("id").and_then(Value::as_u64);
+        let header = event
+            .pointer("/args/detail")
+            .and_then(Value::as_str)
+            .map(|h| crate::paths::clean(Path::new(h)));
+
+        match (phase, header, id) {
+            ("X", Some(header), _) => {
+                let duration = event.get("dur").and_then(Value::as_u64).unwrap_or(0);
+                add_time(&mut summary, header, duration);
+            }
+            ("b", Some(header), Some(id)) => {
+                open.insert(id, (header, time));
+            }
+            ("e", _, Some(id)) => {
+                if let Some((header, start)) = open.remove(&id) {
+                    add_time(&mut summary, header, time.saturating_sub(start));
+                }
+            }
+            _ => {}
+        }
     }
     Some(summary)
+}
+
+/// Normally there is one event per header (include guards), but a header
+/// without guards shows up every time it's included, so times are added.
+fn add_time(summary: &mut TraceSummary, header: PathBuf, us: u64) {
+    *summary.source_us.entry(header).or_default() += us;
 }
 
 /// Find and parse all clang time traces under `dir`.
@@ -110,6 +136,21 @@ mod tests {
         assert_eq!(s.source_us.len(), 2);
         assert_eq!(s.source_us[&PathBuf::from("/usr/include/x.h")], 500);
         assert_eq!(s.source_us[&PathBuf::from("/p/a.h")], 300);
+    }
+
+    #[test]
+    fn reads_begin_end_pairs() {
+        // Clang 19+ style, with nested headers.
+        let text = r#"{"traceEvents":[
+          {"ph":"b","id":1,"ts":100,"name":"Source","args":{"detail":"/p/a.h"}},
+          {"ph":"b","id":2,"ts":150,"name":"Source","args":{"detail":"/p/b.h"}},
+          {"ph":"e","id":2,"ts":250,"name":"Source"},
+          {"ph":"e","id":1,"ts":400,"name":"Source"},
+          {"ph":"e","id":9,"ts":500,"name":"Source"}
+        ]}"#;
+        let s = parse(Path::new("a.json"), text).unwrap();
+        assert_eq!(s.source_us[&PathBuf::from("/p/a.h")], 300);
+        assert_eq!(s.source_us[&PathBuf::from("/p/b.h")], 100);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::deps::DepsEntry;
 use crate::ninja_log::NinjaLog;
-use crate::paths::{self, PathCtx};
+use crate::paths::{self, PathCtx, StepKind};
 use crate::render::{Block, fmt_ms, fmt_ms_f64, plural, table};
 use crate::trace::TraceSummary;
 
@@ -68,7 +68,14 @@ pub fn analyze(
         parse_tus: 0,
     };
 
-    for entry in deps {
+    // Only compile steps. Newer CMake also records deps for link steps,
+    // and those list object files and libraries, not headers.
+    let deps: Vec<&DepsEntry> = deps
+        .iter()
+        .filter(|d| paths::step_kind(&d.output) == StepKind::Compile)
+        .collect();
+
+    for entry in &deps {
         let compile_ms = durations.get(&entry.output).copied().unwrap_or(0);
         // The same header can be listed twice under different spellings.
         let mut seen = HashSet::new();
@@ -249,7 +256,8 @@ mod tests {
         let deps = deps::parse(
             "CMakeFiles/core.dir/src/a.cpp.o: #deps 3, deps mtime 1 (VALID)\n    /p/src/a.cpp\n    /p/src/common.h\n    /usr/include/stdio.h\n\n\
              CMakeFiles/core.dir/src/b.cpp.o: #deps 3, deps mtime 1 (VALID)\n    /p/src/b.cpp\n    /p/src/common.h\n    /p/src/b.h\n\n\
-             CMakeFiles/app.dir/src/main.cpp.o: #deps 2, deps mtime 1 (VALID)\n    /p/src/main.cpp\n    ../src/b.h\n\n",
+             CMakeFiles/app.dir/src/main.cpp.o: #deps 2, deps mtime 1 (VALID)\n    /p/src/main.cpp\n    ../src/b.h\n\n\
+             app: #deps 2, deps mtime 1 (VALID)\n    CMakeFiles/app.dir/src/main.cpp.o\n    libcore.a\n\n",
         );
         let log = NinjaLog::parse(
             "# ninja log v5\n\
@@ -264,6 +272,7 @@ mod tests {
             top: 10,
         };
         let r = analyze(&deps, &[], Some(&log), &ctx, &project_only);
+        // The link step's deps (objects, libraries) are ignored.
         assert_eq!(r.objects, 3);
         let names: Vec<&str> = r.costly_to_touch.iter().map(|h| h.path.as_str()).collect();
         assert_eq!(names, vec!["src/b.h", "src/common.h"]);
