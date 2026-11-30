@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::build_log::BuildLog;
 use crate::deps::DepsEntry;
 use crate::paths::{self, PathCtx, StepKind};
+use crate::rebuild::TargetCount;
 use crate::render::{Block, fmt_ms, fmt_ms_f64, plural, table};
 use crate::trace::TraceSummary;
 
@@ -30,6 +31,9 @@ pub struct HeaderStat {
     pub parse_ms: Option<f64>,
     /// Number of traced files that parsed this header.
     pub parse_tus: usize,
+    /// The target with the most object files that include this header, and
+    /// how many of its object files do.
+    pub main_target: Option<TargetCount>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,7 +70,10 @@ pub fn analyze(
         rebuild_ms: 0,
         parse_ms: has_traces.then_some(0.0),
         parse_tus: 0,
+        main_target: None,
     };
+    // Header -> target -> number of its objects that include the header.
+    let mut targets: HashMap<PathBuf, HashMap<String, usize>> = HashMap::new();
 
     // Only compile steps. Newer CMake also records deps for link steps,
     // and those list object files and libraries, not headers.
@@ -84,6 +91,11 @@ pub fn analyze(
             if paths::is_source_file(dep) || !seen.insert(abs.clone()) {
                 continue;
             }
+            *targets
+                .entry(abs.clone())
+                .or_default()
+                .entry(paths::cmake_target(&entry.output))
+                .or_default() += 1;
             let stat = stats.entry(abs).or_insert_with(|| new_stat(dep));
             stat.includers += 1;
             stat.rebuild_ms += compile_ms;
@@ -102,6 +114,15 @@ pub fn analyze(
         }
     }
 
+    for (path, stat) in stats.iter_mut() {
+        stat.main_target = targets.get(path).and_then(|counts| {
+            let (name, count) = counts.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))?;
+            Some(TargetCount {
+                target: name.clone(),
+                count: *count,
+            })
+        });
+    }
     let all: Vec<HeaderStat> = stats.into_values().collect();
 
     let mut costly_to_touch: Vec<HeaderStat> = all

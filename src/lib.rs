@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod advice;
 pub mod build_dir;
 pub mod build_log;
 pub mod deps;
