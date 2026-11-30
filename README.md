@@ -28,21 +28,37 @@ Why will it rebuild?
 lines by what actually changed, so a touched header shows up once instead of
 forty times.
 
-## Building
+## Installing
 
-You need a Rust toolchain (1.88 or newer). For Ninja builds, `ninja` has to
-be on your `PATH`.
+Prebuilt binaries for Linux, macOS and Windows are on the
+[releases page](https://github.com/jhtrace/buildwhy/releases). The Linux ones
+are static (musl), so they run on any distribution without installing
+anything else. On x86_64 Linux:
 
 ```sh
-git clone <repo url>
-cd buildwhy
-cargo install --path .
+curl -LO https://github.com/jhtrace/buildwhy/releases/latest/download/buildwhy-x86_64-unknown-linux-musl.tar.gz
+tar xzf buildwhy-x86_64-unknown-linux-musl.tar.gz
+mkdir -p ~/.local/bin && install -m 755 buildwhy-x86_64-unknown-linux-musl/buildwhy ~/.local/bin/
 ```
+
+For ARM Linux use `aarch64-unknown-linux-musl`, for macOS
+`aarch64-apple-darwin` or `x86_64-apple-darwin`, and for Windows the
+`x86_64-pc-windows-msvc` zip. `SHA256SUMS` on the same page has the
+checksums (`sha256sum -c SHA256SUMS --ignore-missing`).
+
+To build it yourself you need Rust 1.88 or newer:
+
+```sh
+cargo install --git https://github.com/jhtrace/buildwhy
+```
+
+For Ninja builds, `ninja` has to be on your `PATH`.
 
 ## Usage
 
-Run it from a CMake build directory, or pass the directory with `-C`. It
-reads the generator from `CMakeCache.txt`, so Ninja and Unix Makefiles builds
+Run it from a CMake build directory, pass the directory with `-C`, or run it
+from the source directory with `--preset <name>` if you build with
+`cmake --preset`. It reads the generator from `CMakeCache.txt`, so Ninja and Unix Makefiles builds
 work the same way. Without a subcommand you get all three reports.
 
 ```sh
@@ -59,6 +75,7 @@ Options that work everywhere:
 | Option | |
 | --- | --- |
 | `-C <dir>` | Build directory. Defaults to `.`, then `./build`. |
+| `--preset <name>` | Use the build directory of this CMake preset. |
 | `--format text\|md\|json` | Plain text (default), Markdown, or JSON. |
 | `--top <n>` | Rows per table, 10 by default. |
 | `--ninja <path>` | Ninja binary to use. |
@@ -139,10 +156,48 @@ make -C build -j8
 buildwhy time -C build
 ```
 
+With presets, put the launchers in `cacheVariables` of your configure
+preset (or in a preset of your own in `CMakeUserPresets.json`). `buildwhy`
+has to be on the `PATH` of the build, or give its full path:
+
+```json
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "dev-timing",
+      "inherits": "dev",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER_LAUNCHER": "buildwhy;record",
+        "CMAKE_CXX_COMPILER_LAUNCHER": "buildwhy;record",
+        "CMAKE_C_LINKER_LAUNCHER": "buildwhy;record",
+        "CMAKE_CXX_LINKER_LAUNCHER": "buildwhy;record"
+      }
+    }
+  ]
+}
+```
+
+```sh
+cmake --preset dev-timing
+cmake --build --preset dev-timing -j8   # or a build preset that points at it
+buildwhy --preset dev-timing time
+```
+
 If you already use a launcher like ccache, put it after `record`:
 `"buildwhy;record;ccache"`. The linker launcher needs CMake 3.21 or newer;
 without it you still get compile times. Delete `.buildwhy_log` to start
 over.
+
+### Presets
+
+`--preset` reads `CMakePresets.json` and `CMakeUserPresets.json` in the
+current directory, including files they `include`. The name can be a
+configure preset or a build preset; for a build preset buildwhy follows its
+`configurePreset`. The build directory is the preset's `binaryDir`, found
+through `inherits` like CMake does, with `${sourceDir}`, `${presetName}`,
+`${fileDir}`, `$env{...}` and the other macros expanded. `condition` is
+ignored, and a preset without a `binaryDir` needs `-C` instead.
 
 ### Parse times with clang
 
@@ -203,6 +258,7 @@ command make hands it, nothing else.
 | --- | --- |
 | `src/main.rs` | command line options and printing |
 | `src/build_dir.rs` | finding the build dir and its generator |
+| `src/presets.rs` | `--preset`: the build dir from CMakePresets.json |
 | `src/ninja.rs` | running ninja |
 | `src/ninja_log.rs`, `explain.rs`, `deps.rs` | parsers for ninja's files |
 | `src/make.rs`, `makefile.rs` | what make would rebuild, read from CMake's makefiles |
