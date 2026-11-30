@@ -1,0 +1,22 @@
+[package]
+name = "buildwhy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Explain why a CMake + Ninja build rebuilds, where the time goes, and which headers cost the most"
+license = "MIT"
+readme = "README.md"
+keywords = ["cmake", "ninja", "build", "cpp", "profiling"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+strip = true
+lto = "thin"
