@@ -46,12 +46,18 @@ mkdir -p ~/.local/bin && install -m 755 buildwhy-x86_64-unknown-linux-musl/build
 For ARM Linux use `aarch64-unknown-linux-musl`, for macOS
 `aarch64-apple-darwin` or `x86_64-apple-darwin`, and for Windows the
 `x86_64-pc-windows-msvc` zip. `SHA256SUMS` on the same page has the
-checksums (`sha256sum -c SHA256SUMS --ignore-missing`).
+checksums (`sha256sum -c SHA256SUMS --ignore-missing`). Releases from v0.1.1
+on also come with a build attestation, so you can check that a file was
+built by this repository's release workflow:
+
+```sh
+gh attestation verify buildwhy-x86_64-unknown-linux-musl.tar.gz --repo jhtrace/buildwhy
+```
 
 To build it yourself you need Rust 1.88 or newer:
 
 ```sh
-cargo install --git https://github.com/jhtrace/buildwhy
+cargo install --locked --git https://github.com/jhtrace/buildwhy
 ```
 
 For Ninja builds, `ninja` has to be on your `PATH`.
@@ -153,7 +159,13 @@ as a CI artifact. It has:
   Node size is compile time (for a header, the time to recompile everything
   that includes it), and a red ring marks what the next build will redo. Drag
   to turn it, scroll to zoom, and click a node (or search for it) to fly to it
-  with everything it touches lit up. Esc or "Reset view" goes back.
+  with everything it touches lit up. The panel next to the graph lists what
+  the node is linked to, costliest first, and each row opens to show the next
+  level down (a header's targets, then their object files). Click a row to
+  jump to that node. With nothing picked, the panel shows the whole build:
+  wall and CPU time, then every target, slowest first, opening down to its
+  files and their headers. The biggest nodes carry their times as labels. Esc
+  or "Reset view" goes back.
 - a timeline of the last build, one row per parallel job
 - the full-build section: critical path and suggestions with their savings
 - bar charts of the headers that cost the most to touch and to parse
@@ -161,7 +173,11 @@ as a CI artifact. It has:
 - the `why` causes and the notes from all three reports
 
 On big projects the graph keeps the 400 slowest object files and the 60
-costliest headers. `--graph-objects` and `--graph-headers` change that.
+costliest headers. `--graph-objects` and `--graph-headers` change that. Past
+150 nodes the page also starts with each target's object files folded into
+the target (click a target to open it, or untick "Group object files by
+target"), stops spinning, and only redraws when something moves, so it stays
+smooth on machines without a GPU.
 
 ### What to fix first
 

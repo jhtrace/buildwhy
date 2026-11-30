@@ -110,7 +110,7 @@ pub fn compiler(build_dir: &Path) -> Option<Compiler> {
     dirs.sort();
     for name in ["CMakeCXXCompiler.cmake", "CMakeCCompiler.cmake"] {
         for dir in dirs.iter().rev() {
-            let Ok(text) = std::fs::read_to_string(dir.join(name)) else {
+            let Ok(text) = crate::files::read(&dir.join(name)) else {
                 continue;
             };
             let lang = if name.contains("CXX") { "CXX" } else { "C" };

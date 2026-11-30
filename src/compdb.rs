@@ -7,9 +7,6 @@ use serde_json::Value;
 
 pub const FILE: &str = "compile_commands.json";
 
-/// Bigger than this is not a compile database anyone has.
-const MAX_BYTES: u64 = 512 * 1024 * 1024;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compile {
     /// Where the command runs.
@@ -25,15 +22,11 @@ pub struct Compile {
 /// Read the compile database in `build_dir`. `Ok(None)` if there is none.
 pub fn read(build_dir: &Path) -> Result<Option<Vec<Compile>>, String> {
     let path = build_dir.join(FILE);
-    let size = match std::fs::metadata(&path) {
-        Ok(m) => m.len(),
+    let text = match crate::files::read(&path) {
+        Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    if size > MAX_BYTES {
-        return Err(format!("{} is too big ({size} bytes)", path.display()));
-    }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     parse(&text, build_dir)
         .map(Some)
         .map_err(|e| format!("{}: {e}", path.display()))

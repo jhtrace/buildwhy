@@ -17,8 +17,8 @@ use buildwhy::render::{self, Block, Format};
 use buildwhy::schedule::Order;
 use buildwhy::timing::{self, TimeReport};
 use buildwhy::{
-    advice, compdb, deps, explain, html, make, ninja, ninja_log, presets, probe, record, settings, targets,
-    trace,
+    advice, compdb, deps, explain, files, html, make, ninja, ninja_log, presets, probe, record, settings,
+    targets, trace,
 };
 
 /// Explains why a CMake build (Ninja or Make) rebuilds, where the time goes,
@@ -172,7 +172,8 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("buildwhy: {e}");
+            // Errors can quote preset names and file names from the build.
+            eprintln!("buildwhy: {}", render::clean(&e));
             ExitCode::FAILURE
         }
     }
@@ -228,7 +229,7 @@ fn run(cli: Cli) -> Result<(), String> {
 
 fn read_log(build_dir: &Path, generator: Generator) -> Result<Option<BuildLog>, String> {
     let path = build_dir.join(log_name(generator));
-    match std::fs::read_to_string(&path) {
+    match files::read(&path) {
         Ok(text) => match generator {
             Generator::Ninja => ninja_log::parse(&text).map(Some),
             Generator::Make => Ok(Some(record::parse(&text))),
@@ -402,6 +403,11 @@ fn reports_json(build: &Build, r: &Reports) -> Map<String, Value> {
     }
     let mut json = Map::new();
     json.insert("build_dir".into(), json!(build.dir));
+    let generator = match build.generator {
+        Generator::Ninja => "ninja",
+        Generator::Make => "make",
+    };
+    json.insert("generator".into(), json!(generator));
     json.insert("rebuild".into(), value(&r.rebuild));
     json.insert("time".into(), value(&r.time));
     json.insert("headers".into(), value(&r.headers));

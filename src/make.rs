@@ -23,11 +23,8 @@ use std::time::SystemTime;
 use crate::deps::DepsEntry;
 use crate::explain::Explain;
 use crate::makefile::Rules;
-use crate::paths;
 use crate::targets::Targets;
-
-/// Generated makefiles bigger than this are skipped.
-const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+use crate::{files, paths};
 
 /// Dependency chains longer than this are cut off. Real ones are a handful
 /// of steps long; this keeps a broken makefile from overflowing the stack.
@@ -423,15 +420,7 @@ fn relative_to(names: &[PathBuf], rules: Rules) -> Rules {
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    let size = fs::metadata(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .len();
-    if size > MAX_FILE_BYTES {
-        return Err(format!("{} is too big ({size} bytes)", path.display()));
-    }
-    // Lossy so a stray non-UTF-8 byte in a file name doesn't stop everything.
-    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    files::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn read_rules(files: &[PathBuf]) -> Result<Rules, String> {

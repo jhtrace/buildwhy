@@ -15,7 +15,7 @@ use crate::build_log::BuildLog;
 use crate::deps::DepsEntry;
 use crate::paths::{self, PathCtx, StepKind};
 use crate::rebuild::TargetCount;
-use crate::render::{Block, fmt_ms, fmt_ms_f64, plural, table};
+use crate::render::{Block, code, fmt_ms, fmt_ms_f64, plural, table};
 use crate::trace::TraceSummary;
 
 #[derive(Debug, Clone, Serialize)]
@@ -213,7 +213,7 @@ pub fn to_blocks(r: &HeaderReport) -> Vec<Block> {
             .costly_to_touch
             .iter()
             .map(|h| {
-                let mut row = vec![format!("`{}`", h.path), h.includers.to_string()];
+                let mut row = vec![code(&h.path), h.includers.to_string()];
                 row.push(if r.has_timing {
                     fmt_ms(h.rebuild_ms)
                 } else {
@@ -240,7 +240,7 @@ pub fn to_blocks(r: &HeaderReport) -> Vec<Block> {
             .map(|h| {
                 let total = h.parse_ms.unwrap_or(0.0);
                 vec![
-                    format!("`{}`", h.path),
+                    code(&h.path),
                     plural(h.parse_tus, "file", "files"),
                     fmt_ms_f64(total),
                     fmt_ms_f64(total / h.parse_tus.max(1) as f64),

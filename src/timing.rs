@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::build_log::{BuildLog, Step, group_steps};
 use crate::paths::{self, StepKind};
-use crate::render::{Block, fmt_ms, plural, table};
+use crate::render::{Block, code, fmt_ms, plural, table};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StepTime {
@@ -134,9 +134,9 @@ fn findings(
         let share = percent(slowest.ms, wall_ms);
         if share >= 30.0 {
             out.push(format!(
-                "`{}` alone took {share:.0}% of the build's wall time. The build can't finish faster \
+                "{} alone took {share:.0}% of the build's wall time. The build can't finish faster \
                  than this one step, so it's the first thing to speed up.",
-                slowest.output
+                code(&slowest.output)
             ));
         }
     }
@@ -212,8 +212,8 @@ pub fn to_blocks(r: &TimeReport) -> Vec<Block> {
         .iter()
         .map(|s| {
             vec![
-                format!("`{}`", s.output),
-                s.target.clone(),
+                code(&s.output),
+                code(&s.target),
                 s.kind.label().into(),
                 fmt_ms(s.ms),
             ]
@@ -230,7 +230,7 @@ pub fn to_blocks(r: &TimeReport) -> Vec<Block> {
             .iter()
             .map(|g| {
                 vec![
-                    g.name.clone(),
+                    code(&g.name),
                     g.steps.to_string(),
                     fmt_ms(g.cpu_ms),
                     share(g.cpu_ms),
@@ -278,5 +278,18 @@ mod tests {
         let r = analyze(&log, 10);
         assert_eq!(r.skipped_runs, 1);
         assert_eq!(r.slowest[0].output, "a.o");
+    }
+
+    #[test]
+    fn markdown_from_file_names_stays_in_code() {
+        let log = crate::ninja_log::parse(
+            "# ninja log v5\n\
+             0\t100\t1\tb.o\th1\n\
+             0\t900\t1\tx`![t](https://e.com/p.png)`.o\th2\n",
+        )
+        .unwrap();
+        let md = crate::render::render(&to_blocks(&analyze(&log, 10)), crate::render::Format::Md);
+        assert!(md.contains("`x'![t](https://e.com/p.png)'.o`"), "{md}");
+        assert!(!md.contains("`![t]"), "{md}");
     }
 }

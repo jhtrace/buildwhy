@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::headers::{HeaderReport, HeaderStat};
 use crate::paths::StepKind;
-use crate::render::{Block, fmt_ms, fmt_ms_f64, plural};
+use crate::render::{Block, code, fmt_ms, fmt_ms_f64, plural};
 use crate::timing::TimeReport;
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,8 +56,8 @@ fn slow_step(t: &TimeReport) -> Option<Advice> {
     let fixes = match step.kind {
         StepKind::Compile => vec![
             format!(
-                "Split `{}` into a few smaller source files so they compile in parallel.",
-                source_of(&step.output).replace('`', "'")
+                "Split {} into a few smaller source files so they compile in parallel.",
+                code(&source_of(&step.output))
             ),
             "Build it once with clang and `-ftime-trace`, then open the .json next to the object \
              file in https://ui.perfetto.dev (it reads the file in the browser, nothing is \
@@ -76,7 +76,7 @@ fn slow_step(t: &TimeReport) -> Option<Advice> {
     };
     Some(Advice {
         // Backticks would break the Markdown code span around it.
-        subject: step.output.replace('`', "'"),
+        subject: step.output.clone(),
         problem,
         fixes,
         cost_ms: step.ms,
@@ -166,7 +166,7 @@ fn costly_to_touch(h: &HeaderReport) -> Option<Advice> {
             } else {
                 String::new()
             };
-            format!("`{}` ({} of {} files{cost})", s.path, s.includers, h.objects)
+            format!("{} ({} of {} files{cost})", code(&s.path), s.includers, h.objects)
         })
         .collect();
     let problem = format!(
@@ -218,8 +218,8 @@ fn costly_to_parse(h: &HeaderReport) -> Option<Advice> {
         .iter()
         .map(|s| {
             format!(
-                "`{}` ({} in {}, about {} each)",
-                s.path,
+                "{} ({} in {}, about {} each)",
+                code(&s.path),
                 fmt_ms_f64(s.parse_ms.unwrap_or(0.0)),
                 plural(s.parse_tus, "file", "files"),
                 fmt_ms_f64(per_file_ms(s))
@@ -266,7 +266,11 @@ fn costly_to_parse(h: &HeaderReport) -> Option<Advice> {
         .collect();
     if let Some(target) = unity.first() {
         fixes.push(format!(
-            "Or build `{target}` as a unity build (`set_target_properties({target} PROPERTIES UNITY_BUILD ON)`), so each batch of its files parses them once."
+            "Or build {} as a unity build ({}), so each batch of its files parses them once.",
+            code(target),
+            code(&format!(
+                "set_target_properties({target} PROPERTIES UNITY_BUILD ON)"
+            ))
         ));
     }
     if worst.iter().any(|s| s.project) {
@@ -360,7 +364,7 @@ pub fn to_items(advice: &[Advice]) -> Vec<Block> {
                 Some(ms) => format!(" (saves about {} of wall time)", fmt_ms(ms)),
                 None => String::new(),
             };
-            let mut item = format!("`{}`{saving}: {}", a.subject, a.problem);
+            let mut item = format!("{}{saving}: {}", code(&a.subject), a.problem);
             for fix in &a.fixes {
                 item.push_str(&format!("\n- {fix}"));
             }

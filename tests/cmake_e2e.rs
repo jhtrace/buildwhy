@@ -236,7 +236,7 @@ fn full_report_markdown() {
     assert!(md.contains("## Why will it rebuild?"));
     assert!(
         md.contains(
-            "1. Header `src/only_b.h` changed. 1 object file includes it, so it recompiles (target core)."
+            "1. Header `src/only_b.h` changed. 1 object file includes it, so it recompiles (target `core`)."
         ),
         "{md}"
     );
@@ -526,4 +526,38 @@ fn preset_build_with_launcher_in_cache_variables() {
     p.touch("src/only_b.h");
     let r = run(&["--preset", "dev-build", "why", "--format", "json"]);
     assert_eq!(r["causes"][0]["subject"], "src/only_b.h", "{r:#}");
+}
+
+#[test]
+fn errors_have_no_escape_sequences() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("CMakePresets.json"),
+        r#"{"version": 3, "configurePresets": [{"name": "a", "inherits": "\u001b]0;title\u0007"}]}"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_buildwhy"))
+        .args(["--preset", "a"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("]0;title"), "{stderr}");
+    assert!(!stderr.contains(['\x1b', '\x07']), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn log_that_never_ends_is_not_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("build.ninja"), "").unwrap();
+    std::os::unix::fs::symlink("/dev/zero", tmp.path().join(".ninja_log")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_buildwhy"))
+        .args(["time", "-C"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not a regular file"));
 }
