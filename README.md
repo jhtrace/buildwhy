@@ -98,9 +98,30 @@ in the recompile cost ranking.
 
 ### Full builds
 
-`buildwhy full` looks at the last build in the log and assumes it was a full
-one (it tells you when it wasn't). So build from an empty build directory
-first, then run it:
+The quickest way, with nothing to set up and nothing changed in the project:
+
+```sh
+cd your-project
+buildwhy measure --preset dev --probe
+```
+
+`measure` configures a separate build directory with the same preset, passing
+the `buildwhy record` launchers and `CMAKE_EXPORT_COMPILE_COMMANDS` as `-D`
+options, builds it from scratch with one job per core, and prints the report
+below. Your source tree, `CMakePresets.json` and usual build directory are not
+touched. The build goes to `~/.cache/buildwhy/measure-<project>` (or `--out
+<dir>`), and buildwhy prints the path at the end so you can delete it. It only
+ever empties a directory an earlier `measure` made. Without `--preset` it
+configures the source directory with CMake's defaults. `-j` sets the number of
+jobs, `--html` also writes the HTML page into the build directory, and
+anything after `--` goes to the configure step
+(`buildwhy measure --preset dev -- -DBUILD_TESTING=OFF`). The launchers
+replace one the preset sets, like ccache, so that every file is really
+compiled.
+
+If you'd rather use your own build, `buildwhy full` looks at the last build in
+the log and assumes it was a full one (it tells you when it wasn't). So build
+from an empty build directory first, then run it:
 
 ```sh
 rm -rf build
@@ -364,6 +385,7 @@ directory you would build yourself.
 | `src/trace.rs` | clang -ftime-trace files |
 | `src/rebuild.rs`, `timing.rs`, `headers.rs` | the why, time and headers reports |
 | `src/fullbuild.rs` | the full-build report and its suggestions |
+| `src/measure.rs` | `buildwhy measure`: a clean build in a separate directory |
 | `src/targets.rs`, `schedule.rs` | target graph, critical path and build replay |
 | `src/probe.rs`, `compdb.rs`, `settings.rs` | `--probe`, compile_commands.json, build settings |
 | `src/render.rs` | text and Markdown output |

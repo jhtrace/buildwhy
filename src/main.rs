@@ -17,8 +17,8 @@ use buildwhy::render::{self, Block, Format};
 use buildwhy::schedule::Order;
 use buildwhy::timing::{self, TimeReport};
 use buildwhy::{
-    advice, compdb, deps, explain, files, html, make, ninja, ninja_log, presets, probe, record, settings,
-    targets, trace,
+    advice, compdb, deps, explain, files, html, make, measure, ninja, ninja_log, presets, probe, record,
+    settings, targets, trace,
 };
 
 /// Explains why a CMake build (Ninja or Make) rebuilds, where the time goes,
@@ -64,6 +64,11 @@ enum Command {
     /// What bounds a full (from scratch) build, and what would make it
     /// faster, with estimated savings.
     Full(FullArgs),
+    /// Configure a separate build directory with build times turned on,
+    /// build it from scratch and show the full-build report. Changes
+    /// nothing in the project: the launchers and compile_commands.json are
+    /// passed as `-D` options. With `--preset`, uses that configure preset.
+    Measure(MeasureArgs),
     /// All reports (the default).
     Report(ReportArgs),
     /// All reports as one HTML page, with a dependency graph, a
@@ -103,7 +108,7 @@ struct HeaderArgs {
     no_traces: bool,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 struct FullArgs {
     /// Compile a few files again to measure header, precompiled header,
     /// unity build and debug info costs. Needs compile_commands.json
@@ -128,6 +133,29 @@ impl Default for FullArgs {
             probe_targets: 5,
         }
     }
+}
+
+#[derive(Args)]
+struct MeasureArgs {
+    /// The project's source directory.
+    #[arg(long, default_value = ".")]
+    source: PathBuf,
+    /// Where to build. Defaults to a directory under ~/.cache/buildwhy.
+    /// Emptied first if an earlier `buildwhy measure` made it; any other
+    /// directory must be empty or missing.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Parallel jobs for the build (default: the number of cores).
+    #[arg(short, long)]
+    jobs: Option<usize>,
+    #[command(flatten)]
+    full: FullArgs,
+    /// Also write the HTML page (into the build directory).
+    #[arg(long)]
+    html: bool,
+    /// More options for the configure step, after `--`.
+    #[arg(last = true)]
+    cmake_args: Vec<String>,
 }
 
 #[derive(Args, Default)]
@@ -186,18 +214,15 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), String> {
     let opts = cli.options;
+    if let Some(Command::Measure(args)) = &cli.command {
+        return measure_build(&opts, args);
+    }
     let dir = match (&opts.preset, &opts.build_dir) {
         (Some(name), _) => presets::binary_dir(Path::new("."), name)?,
         (None, Some(dir)) => dir.clone(),
         (None, None) => PathBuf::from("."),
     };
-    let found = build_dir::find(&dir)?;
-    let build = Build {
-        paths: PathCtx::new(found.path.clone(), found.source_dir),
-        log: read_log(&found.path, found.generator)?,
-        dir: found.path,
-        generator: found.generator,
-    };
+    let build = open_build(&dir)?;
 
     match cli.command.unwrap_or(Command::Report(ReportArgs::default())) {
         Command::Why(args) => {
@@ -228,7 +253,59 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Html(args) => html_report(&build, &opts, &args)?,
         Command::Record { .. } => unreachable!("handled in main"),
+        Command::Measure(_) => unreachable!("handled above"),
     }
+    Ok(())
+}
+
+fn open_build(dir: &Path) -> Result<Build, String> {
+    let found = build_dir::find(dir)?;
+    Ok(Build {
+        paths: PathCtx::new(found.path.clone(), found.source_dir),
+        log: read_log(&found.path, found.generator)?,
+        dir: found.path,
+        generator: found.generator,
+    })
+}
+
+fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
+    if opts.build_dir.is_some() {
+        return Err("measure makes its own build directory; use --out instead of -C.".into());
+    }
+    let jobs = args
+        .jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let dir = measure::run(&measure::Options {
+        source: &args.source,
+        preset: opts.preset.as_deref(),
+        out: args.out.as_deref(),
+        jobs,
+        cmake_args: &args.cmake_args,
+    })?;
+    let build = open_build(&dir)?;
+    if args.html {
+        let report = ReportArgs {
+            full: args.full.clone(),
+            ..ReportArgs::default()
+        };
+        let reports = all_reports(&build, opts, &report);
+        if let Ok(full) = &reports.full {
+            print_report(opts.format, full, fullbuild::to_blocks(full));
+        }
+        let limits = html::Limits {
+            objects: 400,
+            headers: 60,
+            include_system: false,
+        };
+        let page = dir.join(html::DEFAULT_NAME);
+        write_page(&build, opts, &reports, &limits, Some(&page), false)?;
+    } else {
+        let report = full(&build, opts, &args.full)?;
+        print_report(opts.format, &report, fullbuild::to_blocks(&report));
+    }
+    let shown = render::clean(&dir.display().to_string());
+    let quoted = shown.replace('\'', "'\\''");
+    eprintln!("buildwhy: the build is in {shown}. Delete it when you're done: rm -rf '{quoted}'");
     Ok(())
 }
 
@@ -453,6 +530,17 @@ fn html_report(build: &Build, opts: &Options, args: &HtmlArgs) -> Result<(), Str
         headers: args.graph_headers,
         include_system: args.report.headers.system,
     };
+    write_page(build, opts, &reports, &limits, args.output.as_deref(), args.open)
+}
+
+fn write_page(
+    build: &Build,
+    opts: &Options,
+    reports: &Reports,
+    limits: &html::Limits,
+    output: Option<&Path>,
+    open: bool,
+) -> Result<(), String> {
     // Already read once for the headers report; a failure shows up there.
     let deps = read_deps(build, opts).unwrap_or_default();
     let graph = html::graph(
@@ -460,26 +548,24 @@ fn html_report(build: &Build, opts: &Options, args: &HtmlArgs) -> Result<(), Str
         build.log.as_ref(),
         reports.rebuild.as_ref().ok(),
         &build.paths,
-        &limits,
+        limits,
     );
     let timeline = build.log.as_ref().map(html::timeline).unwrap_or_default();
 
-    let mut data = reports_json(build, &reports);
+    let mut data = reports_json(build, reports);
     data.insert("graph".into(), json!(graph));
     data.insert("timeline".into(), json!(timeline));
     let page = html::page(&Value::Object(data));
-    let path = match &args.output {
+    let path = match output {
         Some(path) => {
             html::save(&page, path, false).map_err(|e| format!("{}: {e}", path.display()))?;
-            path.clone()
+            path.to_path_buf()
         }
         None => save_somewhere(&page, &build.dir)?,
     };
     let path = std::path::absolute(&path).unwrap_or(path);
     println!("Wrote {}", render::clean(&path.display().to_string()));
-    if args.open
-        && let Err(e) = html::open_in_browser(&path)
-    {
+    if open && let Err(e) = html::open_in_browser(&path) {
         eprintln!("Couldn't open a browser: {e}");
     }
     Ok(())
