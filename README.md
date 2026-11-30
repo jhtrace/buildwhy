@@ -81,10 +81,25 @@ as a CI artifact. It has:
   touches, search by name, or switch to a 3D view.
 - a timeline of the last build, one row per parallel job
 - bar charts of the headers that cost the most to touch and to parse
+- what to fix first (see below)
 - the `why` causes and the notes from all three reports
 
 On big projects the graph keeps the 400 slowest object files and the 60
 costliest headers. `--graph-objects` and `--graph-headers` change that.
+
+### What to fix first
+
+The full report (and the HTML page) ends with a short list of fixes, worst
+first. Each one says what was measured and what to try, for example:
+
+- a header most files include: forward declarations, splitting it, pimpl
+- headers that take long to parse in many files: `target_precompile_headers`
+  on the target that parses them most (with `REUSE_FROM` when the files are
+  spread over targets), or a unity build
+- one compile step that holds up the whole build: split the file, look at its
+  `-ftime-trace`
+- slow linking: mold or lld, shared libraries for development builds
+- low parallelism, including the common case of running make without `-j`
 
 ### What `why` can tell apart
 
