@@ -22,6 +22,9 @@ buildwhy why              # 무엇이 왜 다시 빌드되는지 (실제로 빌�
 buildwhy time             # 마지막 빌드 시간
 buildwhy headers          # 헤더 비용 순위
 buildwhy --format md      # Markdown 출력
+buildwhy html             # 그림이 들어간 HTML 리포트 (buildwhy-report.html)
 ```
+
+`buildwhy html`은 외부 파일 없이 한 파일로 된 HTML 페이지를 만듭니다. 헤더, 오브젝트 파일, 타깃의 의존성 그래프(2D/3D), 마지막 빌드의 타임라인, 헤더 비용 차트가 들어 있고, 다음 빌드에서 다시 빌드될 노드는 빨간 테두리로 표시됩니다.
 
 자세한 내용은 [README.md](README.md)에 있습니다.

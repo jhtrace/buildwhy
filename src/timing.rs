@@ -39,16 +39,24 @@ pub struct TimeReport {
     pub findings: Vec<String>,
 }
 
-pub fn analyze(log: &BuildLog, top: usize) -> TimeReport {
+/// The steps of the newest build that compiled or linked something, and how
+/// many newer runs were skipped. A run that only regenerated the build files
+/// isn't interesting.
+pub fn last_build(log: &BuildLog) -> (Vec<Step>, usize) {
     let runs = log.runs();
-    // A run that only regenerated the build files isn't interesting. Use the
-    // newest run that compiled or linked something.
     let chosen = runs
         .iter()
         .rposition(|run| run.iter().any(|e| paths::step_kind(&e.output) != StepKind::Other))
         .unwrap_or(runs.len().saturating_sub(1));
     let skipped_runs = runs.len().saturating_sub(chosen + 1);
-    let steps = group_steps(runs.get(chosen).copied().unwrap_or_default());
+    (
+        group_steps(runs.get(chosen).copied().unwrap_or_default()),
+        skipped_runs,
+    )
+}
+
+pub fn analyze(log: &BuildLog, top: usize) -> TimeReport {
+    let (steps, skipped_runs) = last_build(log);
 
     let wall_ms = wall_time(&steps);
     let cpu_ms: u64 = steps.iter().map(Step::duration_ms).sum();
@@ -74,7 +82,7 @@ pub fn analyze(log: &BuildLog, top: usize) -> TimeReport {
     let findings = findings(&times, &by_kind, wall_ms, cpu_ms, parallelism);
 
     TimeReport {
-        runs_in_log: runs.len(),
+        runs_in_log: log.runs.len(),
         skipped_runs,
         steps: steps.len(),
         wall_ms,
