@@ -235,7 +235,7 @@ fn full_report_markdown() {
     assert!(md.contains("## Why will it rebuild?"));
     assert!(
         md.contains(
-            "1. Header `src/only_b.h` changed. 1 object file includes it, so it recompiles (target core)."
+            "1. Header `src/only_b.h` changed. 1 object file includes it, so it recompiles (target `core`)."
         ),
         "{md}"
     );
