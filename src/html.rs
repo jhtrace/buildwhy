@@ -77,75 +77,77 @@ pub fn graph(
     let durations = log.map(|l| l.latest_durations()).unwrap_or_default();
     let (rebuilt_outputs, changed_files) = rebuild.map(rebuild_sets).unwrap_or_default();
 
+    let ms_of = |output: &str| durations.get(output).copied().unwrap_or(0);
+
     // The slowest objects first, so the limit drops the cheap ones.
     let mut objects: Vec<&DepsEntry> = deps
         .iter()
         .filter(|d| paths::step_kind(&d.output) == StepKind::Compile)
         .collect();
-    objects.sort_by_key(|d| std::cmp::Reverse(durations.get(&d.output).copied().unwrap_or(0)));
-    let hidden_objects = objects.len().saturating_sub(limits.objects);
-    objects.truncate(limits.objects);
+    objects.sort_by_key(|d| std::cmp::Reverse(ms_of(&d.output)));
 
-    let mut g = Graph {
-        hidden_objects,
-        ..Graph::default()
-    };
-    let mut targets: HashMap<String, usize> = HashMap::new();
-    // Header path -> (shown name, objects that include it).
-    let mut headers: HashMap<PathBuf, (String, Vec<usize>)> = HashMap::new();
-
-    for entry in &objects {
-        let ms = durations.get(&entry.output).copied().unwrap_or(0);
-        let rebuild = rebuilt_outputs.contains(entry.output.as_str());
-        let object = g.nodes.len();
-        g.nodes.push(Node {
-            name: entry.output.clone(),
-            kind: NodeKind::Object,
-            ms,
-            rebuild,
-        });
-
-        let target_name = paths::cmake_target(&entry.output);
-        let target = *targets.entry(target_name.clone()).or_insert_with(|| {
-            g.nodes.push(Node {
-                name: target_name,
-                kind: NodeKind::Target,
-                ms: 0,
-                rebuild: false,
-            });
-            g.nodes.len() - 1
-        });
-        g.nodes[target].ms += ms;
-        g.nodes[target].rebuild |= rebuild;
-        g.links.push([object, target]);
-
+    // Costs are summed over all objects, shown or not, so they match the
+    // headers report.
+    let mut target_ms: HashMap<String, u64> = HashMap::new();
+    // Header path -> (shown name, cost, objects that include it, by index
+    // into `objects`).
+    let mut headers: HashMap<PathBuf, (String, u64, Vec<usize>)> = HashMap::new();
+    for (i, entry) in objects.iter().enumerate() {
+        let ms = ms_of(&entry.output);
+        *target_ms.entry(paths::cmake_target(&entry.output)).or_default() += ms;
         for dep in &entry.deps {
             if paths::is_source_file(dep) || !(limits.include_system || ctx.is_project(dep)) {
                 continue;
             }
-            let (_, includers) = headers
+            let (_, cost, includers) = headers
                 .entry(ctx.abs(dep))
-                .or_insert_with(|| (ctx.display(dep), Vec::new()));
+                .or_insert_with(|| (ctx.display(dep), 0, Vec::new()));
             // The same header can be listed twice under different spellings.
-            if includers.last() != Some(&object) {
-                includers.push(object);
+            if includers.last() != Some(&i) {
+                includers.push(i);
+                *cost += ms;
             }
         }
     }
 
-    let cost = |includers: &[usize]| -> u64 { includers.iter().map(|&i| g.nodes[i].ms).sum() };
-    let mut headers: Vec<(String, Vec<usize>, u64)> = headers
-        .into_values()
-        .map(|(name, includers)| {
-            let ms = cost(&includers);
-            (name, includers, ms)
-        })
-        .collect();
-    headers.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.len().cmp(&a.1.len())).then(a.0.cmp(&b.0)));
+    let mut g = Graph {
+        hidden_objects: objects.len().saturating_sub(limits.objects),
+        ..Graph::default()
+    };
+    let mut targets: HashMap<String, usize> = HashMap::new();
+    // Node index of each shown object, in the order of `objects`.
+    let mut object_nodes: Vec<usize> = Vec::new();
+    for entry in objects.iter().take(limits.objects) {
+        let rebuild = rebuilt_outputs.contains(entry.output.as_str());
+        let object = g.nodes.len();
+        object_nodes.push(object);
+        g.nodes.push(Node {
+            name: entry.output.clone(),
+            kind: NodeKind::Object,
+            ms: ms_of(&entry.output),
+            rebuild,
+        });
+
+        let name = paths::cmake_target(&entry.output);
+        let target = *targets.entry(name.clone()).or_insert_with(|| {
+            g.nodes.push(Node {
+                ms: target_ms[&name],
+                rebuild: rebuilt_outputs.iter().any(|out| is_link_output_of(out, &name)),
+                kind: NodeKind::Target,
+                name,
+            });
+            g.nodes.len() - 1
+        });
+        g.nodes[target].rebuild |= rebuild;
+        g.links.push([object, target]);
+    }
+
+    let mut headers: Vec<(String, u64, Vec<usize>)> = headers.into_values().collect();
+    headers.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.len().cmp(&a.2.len())).then(a.0.cmp(&b.0)));
     g.hidden_headers = headers.len().saturating_sub(limits.headers);
     headers.truncate(limits.headers);
 
-    for (name, includers, ms) in headers {
+    for (name, ms, includers) in headers {
         let header = g.nodes.len();
         g.nodes.push(Node {
             rebuild: changed_files.contains(&name),
@@ -153,11 +155,30 @@ pub fn graph(
             kind: NodeKind::Header,
             ms,
         });
-        for object in includers {
-            g.links.push([header, object]);
+        for i in includers {
+            if let Some(&object) = object_nodes.get(i) {
+                g.links.push([header, object]);
+            }
         }
     }
     g
+}
+
+/// Whether a library or executable is the output of a CMake target:
+/// `libcore.a`, `libcore.so.1`, `core.dll` or `bin/app` for `core` or `app`.
+fn is_link_output_of(output: &str, target: &str) -> bool {
+    if paths::step_kind(output) != StepKind::Link {
+        return false;
+    }
+    let file = output.rsplit(['/', '\\']).next().unwrap_or(output);
+    let file = file
+        .strip_prefix("lib")
+        .filter(|f| f.starts_with(target))
+        .unwrap_or(file);
+    file == target
+        || file
+            .strip_prefix(target)
+            .is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// Outputs the next build reruns, and the changed files that cause it (as
@@ -253,10 +274,24 @@ mod tests {
         assert_eq!(g.nodes[3].ms, 500);
         assert_eq!(g.links, [[0, 1], [2, 1], [3, 0], [3, 2]]);
 
+        // Hidden objects still count towards the costs.
         let small = Limits { objects: 1, ..limits };
         let g = graph(&deps, Some(&log), None, &ctx, &small);
         assert_eq!(g.hidden_objects, 1);
         assert_eq!(g.nodes.len(), 3);
+        assert_eq!(g.nodes[1].ms, 500);
+        assert_eq!(g.nodes[2].ms, 500);
+        assert_eq!(g.links, [[0, 1], [2, 0]]);
+    }
+
+    #[test]
+    fn link_outputs() {
+        assert!(is_link_output_of("libcore.a", "core"));
+        assert!(is_link_output_of("lib/libcore.so.1.2", "core"));
+        assert!(is_link_output_of("bin/app", "app"));
+        assert!(is_link_output_of("libfoo.dylib", "libfoo"));
+        assert!(!is_link_output_of("libcore_extra.a", "core"));
+        assert!(!is_link_output_of("CMakeFiles/core.dir/a.cpp.o", "core"));
     }
 
     #[test]
