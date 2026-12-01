@@ -38,6 +38,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
+use crate::blame::{self, Added};
 use crate::compdb::Compile;
 use crate::paths::{self, PathCtx};
 use crate::probe::base_args;
@@ -75,6 +76,11 @@ pub struct IncludeLine {
     /// How much sooner a full build would end without that code, from
     /// replaying the build log.
     pub wall_saving_ms: Option<u64>,
+    /// The commit that last changed the line (for the same include in
+    /// several source files, the most recent of them), from git.
+    pub added: Option<Added>,
+    /// Owners of the file(s) the line is in, from CODEOWNERS.
+    pub owners: Vec<String>,
     /// Bytes per file it brought in: (index into the compile list, bytes).
     #[serde(skip)]
     by_file: Vec<(usize, u64)>,
@@ -109,6 +115,8 @@ pub struct IncludeReport {
     /// wall time. None if there was no full build to replay.
     pub replay_jobs: Option<usize>,
     pub replay_order: Option<Order>,
+    /// Whether the repository has a CODEOWNERS file.
+    pub has_owners: bool,
     pub lines: Vec<IncludeLine>,
     pub headers: Vec<HeaderLoad>,
     pub notes: Vec<String>,
@@ -226,12 +234,11 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options, replay: Optio
     // Headers that project files include themselves. The ones only
     // included by other system headers are out of the project's hands.
     let mut direct: HashSet<PathBuf> = HashSet::new();
-    // Each row with the file and line its text is read from, once the
-    // top rows are known.
-    let mut lines: Vec<(IncludeLine, PathBuf, u32)> = Vec::new();
-    // Header -> the lines in source files that include it, summed up, and
-    // one of those lines.
-    let mut from_sources: HashMap<PathBuf, (LineTotal, PathBuf, u32)> = HashMap::new();
+    // Each row with the places (file, line) it is in, to read its text and
+    // look up who added it once the top rows are known.
+    let mut lines: Vec<(IncludeLine, Vec<(PathBuf, u32)>)> = Vec::new();
+    // Header -> the lines in source files that include it, summed up.
+    let mut from_sources: HashMap<PathBuf, (LineTotal, Vec<(PathBuf, u32)>)> = HashMap::new();
     for ((file, line, header), total) in totals.lines {
         let name = file.to_string_lossy();
         if !ctx.is_project(&name) {
@@ -242,12 +249,11 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options, replay: Optio
             continue;
         }
         if paths::is_source_file(&name) {
-            let entry = from_sources
-                .entry(header)
-                .or_insert_with(|| (LineTotal::default(), file.clone(), line));
+            let entry = from_sources.entry(header).or_default();
             entry.0.files += total.files;
             entry.0.bytes += total.bytes;
             entry.0.by_file.extend(total.by_file);
+            entry.1.push((file, line));
             continue;
         }
         let row = IncludeLine {
@@ -259,11 +265,14 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options, replay: Optio
             bytes: total.bytes,
             ms: ms(total.bytes),
             wall_saving_ms: None,
+            added: None,
+            owners: Vec::new(),
             by_file: total.by_file,
         };
-        lines.push((row, file, line));
+        lines.push((row, vec![(file, line)]));
     }
-    for (header, (total, file, line)) in from_sources {
+    for (header, (total, mut places)) in from_sources {
+        places.sort();
         let row = IncludeLine {
             text: String::new(),
             file: None,
@@ -273,11 +282,13 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options, replay: Optio
             bytes: total.bytes,
             ms: ms(total.bytes),
             wall_saving_ms: None,
+            added: None,
+            owners: Vec::new(),
             by_file: total.by_file,
         };
-        lines.push((row, file, line));
+        lines.push((row, places));
     }
-    lines.sort_by(|(a, _, _), (b, _, _)| {
+    lines.sort_by(|(a, _), (b, _)| {
         b.bytes
             .cmp(&a.bytes)
             .then(a.file.cmp(&b.file))
@@ -307,18 +318,29 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options, replay: Optio
             "buildwhy: replaying the build for {}...",
             plural(lines.len(), "include line", "include lines")
         );
-        for (row, _, _) in &mut lines {
+        for (row, _) in &mut lines {
             row.wall_saving_ms = Some(wall_saving(&row.by_file, compiles, replay, rate));
         }
         // Most wall time first; the amount of code breaks ties (the sort
         // is stable).
-        lines.sort_by_key(|(row, _, _)| std::cmp::Reverse(row.wall_saving_ms));
+        lines.sort_by_key(|(row, _)| std::cmp::Reverse(row.wall_saving_ms));
         report.replay_jobs = Some(replay.jobs());
         report.replay_order = Some(replay.order());
     }
     lines.truncate(options.top);
-    for (mut row, file, line) in lines {
-        row.text = line_text(&file, line).unwrap_or_default();
+    let repo = lines
+        .first()
+        .and_then(|(_, places)| places.first())
+        .and_then(|(file, _)| file.parent())
+        .and_then(blame::Repo::find);
+    for (mut row, places) in lines {
+        if let Some((file, line)) = places.first() {
+            row.text = line_text(file, *line).unwrap_or_default();
+        }
+        if let Some(repo) = &repo {
+            add_blame(&mut row, &places, repo);
+            report.has_owners = repo.has_owners();
+        }
         report.lines.push(row);
     }
 
@@ -344,6 +366,23 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options, replay: Optio
             .push("Couldn't time any file with -fsyntax-only, so there are sizes but no times.".into());
     }
     report
+}
+
+/// Lines in source files looked up with git blame, at most. The same
+/// include in hundreds of files doesn't need hundreds of lookups.
+const MAX_BLAME: usize = 20;
+
+/// Who added the row's line, and who owns its files.
+fn add_blame(row: &mut IncludeLine, places: &[(PathBuf, u32)], repo: &blame::Repo) {
+    row.added = places
+        .iter()
+        .take(MAX_BLAME)
+        .filter_map(|(file, line)| repo.blame(file, *line))
+        .max_by_key(|added| added.time);
+    let mut owners: Vec<String> = places.iter().flat_map(|(file, _)| repo.owners(file)).collect();
+    owners.sort();
+    owners.dedup();
+    row.owners = owners;
 }
 
 /// Why a replay can't price the lines, if it can't: the log has to hold a
@@ -757,6 +796,7 @@ pub fn to_blocks(r: &IncludeReport) -> Vec<Block> {
             ));
         }
     }
+    blocks.extend(blame_blocks(r));
     if !r.headers.is_empty() {
         blocks.push(Block::Para(
             "Headers the project includes that bring in the most code, with everything they \
@@ -793,6 +833,56 @@ pub fn to_blocks(r: &IncludeReport) -> Vec<Block> {
             .into(),
     ]));
     blocks.extend(r.notes.iter().map(|n| Block::Para(n.clone())));
+    blocks
+}
+
+/// Who added the lines in the table above, and when.
+fn blame_blocks(r: &IncludeReport) -> Vec<Block> {
+    if r.lines.iter().all(|l| l.added.is_none()) {
+        return Vec::new();
+    }
+    let mut blocks = vec![Block::Para(
+        "Where the same lines came from, from git blame. For an include in several source files, \
+         the most recent one:"
+            .into(),
+    )];
+    let rows = r
+        .lines
+        .iter()
+        .map(|l| {
+            let place = match (&l.file, l.line) {
+                (Some(file), Some(line)) => code(&format!("{file}:{line}")),
+                _ => plural(l.files, "source file", "source files"),
+            };
+            let (date, commit, author) = match &l.added {
+                Some(a) if a.commit.is_empty() => ("-".into(), "not committed".into(), "-".into()),
+                Some(a) => (a.date.clone(), a.commit.clone(), a.author.clone()),
+                None => ("-".into(), "-".into(), "-".into()),
+            };
+            let mut row = vec![place, code(&l.header), date, commit, author];
+            if r.has_owners {
+                row.push(if l.owners.is_empty() {
+                    "-".into()
+                } else {
+                    l.owners.join(" ")
+                });
+            }
+            row
+        })
+        .collect();
+    if r.has_owners {
+        blocks.push(table(
+            &["Where", "Header", "Added", "Commit", "Author", "Owners"],
+            &[],
+            rows,
+        ));
+    } else {
+        blocks.push(table(
+            &["Where", "Header", "Added", "Commit", "Author"],
+            &[],
+            rows,
+        ));
+    }
     blocks
 }
 
