@@ -626,3 +626,45 @@ fn measure_builds_elsewhere_and_leaves_the_project_alone() {
     assert!(!refused.status.success());
     assert!(out.join("CMakeCache.txt").is_file());
 }
+
+#[test]
+fn include_costs_with_gcc_clang_and_make() {
+    let projects = [Project::new(""), Project::new("-O0"), Project::with_make()];
+    for p in projects.into_iter().flatten() {
+        let r = json(&["includes", "-C", &p.b(), "--format", "json", "--timed-files", "2"]);
+        assert_eq!(r["files"], 3, "{r:#}");
+        assert_eq!(r["failed"], 0, "{r:#}");
+        assert!(r["total_bytes"].as_u64().unwrap() > r["source_bytes"].as_u64().unwrap());
+        assert!(r["ms_per_mb"].as_f64().unwrap() > 0.0, "{r:#}");
+        let lines = r["lines"].as_array().unwrap();
+        // The <string> include in common.h comes in once per file.
+        let string = lines
+            .iter()
+            .find(|l| l["file"] == "src/common.h")
+            .expect("a line in common.h");
+        assert_eq!(string["line"], 2, "{r:#}");
+        assert_eq!(string["text"], "#include <string>");
+        assert_eq!(string["files"], 3);
+        // The same include in the three source files is one row.
+        let common = lines
+            .iter()
+            .find(|l| l["text"] == "#include \"common.h\"")
+            .expect("common.h from the sources");
+        assert!(common["file"].is_null());
+        assert_eq!(common["files"], 3);
+        let headers = r["headers"].as_array().unwrap();
+        assert_eq!(headers[0]["header"], "src/common.h", "{r:#}");
+    }
+}
+
+#[test]
+fn include_costs_need_compile_commands() {
+    let Some(p) = Project::new("") else { return };
+    fs::remove_file(p.build.join("compile_commands.json")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_buildwhy"))
+        .args(["includes", "-C", &p.b()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("CMAKE_EXPORT_COMPILE_COMMANDS"));
+}
