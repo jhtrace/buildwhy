@@ -48,44 +48,45 @@ The start of the report:
 ```console
 What bounds a full build?
 -------------------------
-72 steps, 35.9 s wall time, 2m 03s CPU time. At most 4 steps at once (4 cores here), 3.4 on average.
+72 steps, 29.9 s wall time, 1m 42s CPU time. At most 4 steps at once (4 cores here), 3.4 on average.
 
-Critical path: with unlimited jobs the build would still take 15.0 s, for this chain of targets.
+Critical path: with unlimited jobs the build would still take 13.5 s, for this chain of targets.
 
   Target       Slowest compile    Link  Slowest file
   -----------  ---------------  ------  ----------------------------------------------------
-  gtest                  5.1 s    0 ms  test/gtest/CMakeFiles/gtest.dir/gmock-gtest-all.cc.o
-  test-main              1.1 s    0 ms  test/CMakeFiles/test-main.dir/gtest-extra.cc.o
-  chrono-test            8.5 s  235 ms  test/CMakeFiles/chrono-test.dir/chrono-test.cc.o
+  gtest                  4.6 s    0 ms  test/gtest/CMakeFiles/gtest.dir/gmock-gtest-all.cc.o
+  test-main             897 ms    0 ms  test/CMakeFiles/test-main.dir/gtest-extra.cc.o
+  format-test            7.8 s  183 ms  test/CMakeFiles/format-test.dir/format-test.cc.o
 ```
 
 And further down, the `#include` lines that bring in the most code:
 
 ```console
-Over a full build the compiler reads 120.5 MB of code for 50 files. 98% of it comes from headers.
-Parsing takes about 359 ms per MB here (timed on 8 files), so that is about 43.3 s of CPU time
+Over a full build the compiler reads 120.9 MB of code for 50 files. 97% of it comes from headers.
+Parsing takes about 334 ms per MB here (timed on 8 files), so that is about 40.4 s of CPU time
 before any code is generated.
 
   Where                         Include                                Files     Code  Parse time
   ----------------------------  -------------------------------------  -----  -------  ----------
-  18 source files               #include "gtest-extra.h"                  18  27.8 MB      10.0 s
-  13 source files               #include "gtest/gtest.h"                  13  22.7 MB       8.1 s
-  include/fmt/os.h:11           #include "format.h"                       21  19.0 MB       6.8 s
-  test/gtest-extra.h:16         #include "gmock/gmock.h"                  14  17.9 MB       6.4 s
-  include/fmt/format.h:44       #  include <cmath>    // std::signbit     41  12.1 MB       4.4 s
+  18 source files               #include "gtest-extra.h"                  18  27.8 MB       9.3 s
+  13 source files               #include "gtest/gtest.h"                  13  22.7 MB       7.6 s
+  include/fmt/os.h:11           #include "format.h"                       21  19.0 MB       6.4 s
+  test/gtest-extra.h:16         #include "gmock/gmock.h"                  14  17.9 MB       6.0 s
+  include/fmt/format.h:44       #  include <cmath>    // std::signbit     41  12.1 MB       4.1 s
 ```
 
 What that says about this build:
 
-- About a third of the CPU time (43 of 123 s) goes into parsing headers.
+- About 40% of the CPU time (40 of 102 s) goes into parsing headers.
   Most of it comes from a handful of lines. The top two are in the tests:
   `gtest-extra.h` brings in all of gmock and gtest.
-- `include/fmt/os.h` pulls in all of `format.h` on line 11, which costs 6.8 s
+- `include/fmt/os.h` pulls in all of `format.h` on line 11, which costs 6.4 s
   over 21 files.
 - More cores won't help much past a point: even with unlimited jobs the
-  chain gtest, test-main, chrono-test takes 15 s.
-- With `--probe`, buildwhy compiled 8 files again without debug info. That
-  was 9 to 18% faster, about 4.2 s of wall time for the whole build.
+  chain gtest, test-main, format-test takes 13.5 s.
+- With `--probe`, buildwhy compiled 8 files again on their own. Debug info
+  was 8 to 17% of the time for the four slowest, and the back end (code
+  generation) more than half of the total.
 
 The same run with `--html` writes one HTML page with the graph above and
 these sections, among others:
