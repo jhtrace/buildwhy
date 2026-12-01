@@ -104,7 +104,7 @@ pub fn cache_variable(source_dir: &Path, name: &str, var: &str) -> Result<Option
         std::fs::canonicalize(source_dir).map_err(|e| format!("{}: {e}", source_dir.display()))?;
     let presets = load(&source_dir)?;
     let configure = configure_preset_name(&presets, name)?;
-    let Some(value) = cache_value(&presets, &configure, var)? else {
+    let Some(Some(value)) = cache_value(&presets, &configure, var)? else {
         return Ok(None);
     };
     // A value is a string, a bool, or {"type": ..., "value": ...}.
@@ -119,19 +119,20 @@ pub fn cache_variable(source_dir: &Path, name: &str, var: &str) -> Result<Option
 }
 
 /// The raw `cacheVariables` entry for `var`, looked up like CMake does: the
-/// preset itself, then each preset it inherits, in order.
-fn cache_value<'a>(presets: &'a Presets, name: &str, var: &str) -> Result<Option<&'a Value>, String> {
+/// preset itself, then each preset it inherits, in order. `Some(None)` is
+/// an explicit `null`, which unsets the variable even if a later parent
+/// sets it.
+fn cache_value<'a>(presets: &'a Presets, name: &str, var: &str) -> Result<Option<Option<&'a Value>>, String> {
     presets.step()?;
     let Some(preset) = presets.configure.get(name) else {
         return Err(format!("preset \"{name}\" is inherited but doesn't exist"));
     };
     if let Some(value) = preset.json["cacheVariables"].get(var) {
-        // `null` removes a value set by a parent.
-        return Ok((!value.is_null()).then_some(value));
+        return Ok(Some((!value.is_null()).then_some(value)));
     }
     for parent in parents(&preset.json) {
-        if let Some(value) = cache_value(presets, &parent, var)? {
-            return Ok(Some(value));
+        if let Some(found) = cache_value(presets, &parent, var)? {
+            return Ok(Some(found));
         }
     }
     Ok(None)
@@ -532,7 +533,9 @@ mod tests {
                     "CMAKE_CXX_COMPILER_LAUNCHER": "${sourceDir}/tools/run-in-docker",
                     "OPT": {"type": "BOOL", "value": "ON"},
                     "GONE": "x"}},
-                {"name": "dev", "inherits": "base", "cacheVariables": {"GONE": null, "FLAG": true}}
+                {"name": "dev", "inherits": "base", "cacheVariables": {"GONE": null, "FLAG": true}},
+                {"name": "off", "hidden": true, "cacheVariables": {"CMAKE_CXX_COMPILER_LAUNCHER": null}},
+                {"name": "both", "inherits": ["off", "base"]}
             ]}"#,
         );
         let get = |var: &str| cache_variable(&src, "dev", var).unwrap();
@@ -544,6 +547,11 @@ mod tests {
         assert_eq!(get("FLAG").as_deref(), Some("TRUE"));
         assert_eq!(get("GONE"), None);
         assert_eq!(get("MISSING"), None);
+        // The first parent's null wins over the second parent's value.
+        assert_eq!(
+            cache_variable(&src, "both", "CMAKE_CXX_COMPILER_LAUNCHER").unwrap(),
+            None
+        );
     }
 
     #[test]

@@ -85,7 +85,10 @@ pub fn run(o: &Options) -> Result<PathBuf, String> {
         if let Some(theirs) = &theirs
             && !launcher.ends_with(theirs.as_str())
         {
-            eprintln!("buildwhy: leaving out {var}={theirs}, so that every file is really compiled");
+            // A compiler cache or a second recorder was dropped.
+            eprintln!(
+                "buildwhy: {var} is {launcher} here, not {theirs}, so every file is compiled and logged once"
+            );
         }
         args.push(format!("-D{var}={launcher}"));
     }
@@ -155,19 +158,31 @@ fn launcher_in_use(
 
 /// `buildwhy record` followed by the launcher the build already has, so
 /// that a wrapper (one that runs the compiler in a container, say) still
-/// runs. A compiler cache is left out: a first build compiles everything.
+/// runs. A `buildwhy record` already in front is dropped, or every step
+/// would be logged twice, and so is a compiler cache: a first build
+/// compiles everything.
 fn chain(exe: &str, theirs: Option<&str>) -> String {
     let mine = format!("{exe};record");
-    let Some(theirs) = theirs else { return mine };
-    let program = theirs.split(';').next().unwrap_or("");
-    let name = Path::new(program)
-        .file_stem()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    if matches!(name.as_str(), "ccache" | "sccache" | "buildcache") {
+    let mut rest: Vec<&str> = theirs.map(|t| t.split(';').collect()).unwrap_or_default();
+    loop {
+        let name = |i: usize| {
+            rest.get(i)
+                .and_then(|p| Path::new(p).file_stem())
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+        };
+        if name(0) == "buildwhy" && rest.get(1) == Some(&"record") {
+            rest.drain(..2);
+        } else if matches!(name(0).as_str(), "ccache" | "sccache" | "buildcache") {
+            rest.remove(0);
+        } else {
+            break;
+        }
+    }
+    if rest.is_empty() {
         mine
     } else {
-        format!("{mine};{theirs}")
+        format!("{mine};{}", rest.join(";"))
     }
 }
 
@@ -252,6 +267,15 @@ mod tests {
         );
         assert_eq!(chain(exe, Some("/usr/bin/ccache")), "/opt/bin/buildwhy;record");
         assert_eq!(chain(exe, Some("sccache.exe")), "/opt/bin/buildwhy;record");
+        // Already set up for buildwhy: not logged twice.
+        assert_eq!(
+            chain(exe, Some("buildwhy;record;ccache")),
+            "/opt/bin/buildwhy;record"
+        );
+        assert_eq!(
+            chain(exe, Some("/usr/bin/buildwhy;record;wrap.sh")),
+            "/opt/bin/buildwhy;record;wrap.sh"
+        );
     }
 
     #[test]
