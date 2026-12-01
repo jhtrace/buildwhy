@@ -321,17 +321,10 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
             ..ReportArgs::default()
         };
         let mut reports = all_reports(&build, opts, &report);
-        if let Ok(full) = &reports.full {
-            print_report(opts.format, full, fullbuild::to_blocks(full));
-        }
         if args.includes {
-            let result = include_costs(&build, opts, &include_args);
-            match &result {
-                Ok(r) => print_report(opts.format, r, includes::to_blocks(r)),
-                Err(e) => eprintln!("buildwhy: {}", render::clean(e)),
-            }
-            reports.includes = Some(result);
+            reports.includes = Some(include_costs(&build, opts, &include_args));
         }
+        print_measured(opts.format, &reports.full, reports.includes.as_ref());
         let limits = html::Limits {
             objects: 400,
             headers: 60,
@@ -342,17 +335,45 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
         // stdout holds only the report.
         eprintln!("buildwhy: wrote {}", render::clean(&page.display().to_string()));
     } else {
-        let report = full(&build, opts, &args.full)?;
-        print_report(opts.format, &report, fullbuild::to_blocks(&report));
-        if args.includes {
-            let report = include_costs(&build, opts, &include_args)?;
-            print_report(opts.format, &report, includes::to_blocks(&report));
-        }
+        let report = full(&build, opts, &args.full);
+        let includes = args.includes.then(|| include_costs(&build, opts, &include_args));
+        print_measured(opts.format, &report, includes.as_ref());
+        report?;
     }
     let shown = render::clean(&dir.display().to_string());
     let quoted = shown.replace('\'', "'\\''");
     eprintln!("buildwhy: the build is in {shown}. Delete it when you're done: rm -rf '{quoted}'");
     Ok(())
+}
+
+/// The reports `measure` prints. With JSON and `--includes`, one object
+/// holding both, so the output stays a single JSON document.
+fn print_measured(
+    format: Format,
+    full: &Result<FullReport, String>,
+    include_costs: Option<&Result<includes::IncludeReport, String>>,
+) {
+    let Some(include_costs) = include_costs else {
+        if let Ok(full) = full {
+            print_report(format, full, fullbuild::to_blocks(full));
+        }
+        return;
+    };
+    if format == Format::Json {
+        let value = |r: Result<Value, &String>| r.unwrap_or_else(|e| json!({ "error": e }));
+        print_json(&json!({
+            "full": value(full.as_ref().map(|r| json!(r))),
+            "includes": value(include_costs.as_ref().map(|r| json!(r))),
+        }));
+        return;
+    }
+    if let Ok(full) = full {
+        print_report(format, full, fullbuild::to_blocks(full));
+    }
+    match include_costs {
+        Ok(r) => print_report(format, r, includes::to_blocks(r)),
+        Err(e) => eprintln!("buildwhy: {}", render::clean(e)),
+    }
 }
 
 fn read_log(build_dir: &Path, generator: Generator) -> Result<Option<BuildLog>, String> {
