@@ -328,11 +328,9 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options, replay: Optio
         report.replay_order = Some(replay.order());
     }
     lines.truncate(options.top);
-    let repo = lines
-        .first()
-        .and_then(|(_, places)| places.first())
-        .and_then(|(file, _)| file.parent())
-        .and_then(blame::Repo::find);
+    // The source directory decides the repository: the top row can be a
+    // generated file in a build directory outside it.
+    let repo = ctx.source_dir.as_deref().and_then(blame::Repo::find);
     for (mut row, places) in lines {
         if let Some((file, line)) = places.first() {
             row.text = line_text(file, *line).unwrap_or_default();
