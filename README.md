@@ -382,8 +382,9 @@ runs, each file timed on its own). The table above says 1.1 s, so the
 estimate is in the right range and probably a little low. In optimized
 builds many small copies are inlined away, so expect less there.
 
-It needs `nm` (binutils on Linux, Xcode on macOS), a finished build and
-`compile_commands.json`. `buildwhy html --duplicates` adds a section to the
+It needs `nm`, a finished build and `compile_commands.json`, and reads ELF
+object files only (Linux and most other Unix systems). macOS object files
+don't carry the symbol sizes it needs. `buildwhy html --duplicates` adds a section to the
 HTML page.
 
 ### HTML report
