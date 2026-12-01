@@ -264,7 +264,7 @@ buildwhy measure --preset dev --probe
 
 `measure` configures a separate build directory with the same preset, passing
 the `buildwhy record` launchers and `CMAKE_EXPORT_COMPILE_COMMANDS` as `-D`
-options, builds it from scratch with one job per core, and prints the report
+options, builds it from scratch, and prints the report
 below. Your source tree, `CMakePresets.json` and usual build directory are not
 touched. The build goes next to the preset's build directory (`build/dev`
 becomes `build/dev-buildwhy`), or to `~/.cache/buildwhy/measure-<project>`
@@ -283,6 +283,13 @@ really compiled. Builds that run in a container usually see only the source
 tree, which is why the build directory goes next to your usual one; if the
 build can't find its directory there either, pass `--out` with a directory the
 container sees.
+
+It builds with one job per core, but no more than one per 2 GB of free memory,
+since a compiler that runs out of memory gets killed (`g++: internal compiler
+error: Killed`). `-j` sets the number yourself. If the build fails part way,
+the other targets are still built (`make -k`, `ninja -k 0`) and the report
+and HTML page cover the steps that finished; buildwhy then exits with an
+error.
 
 If you'd rather use your own build, `buildwhy full` looks at the last build in
 the log and assumes it was a full one (it tells you when it wasn't). So build
