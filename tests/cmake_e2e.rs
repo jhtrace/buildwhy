@@ -825,3 +825,40 @@ fn measure_next_to_the_preset_build_dir_and_keeps_its_wrapper() {
     let wrapped = fs::read_to_string(&seen).unwrap();
     assert!(wrapped.contains("dev-buildwhy"), "{wrapped}");
 }
+
+#[test]
+fn measure_reports_what_was_built_when_the_build_fails() {
+    if !have("cmake") || !have("make") {
+        eprintln!("skipping: cmake and make are required");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("proj");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.16)\nproject(demo CXX)\n\
+         add_executable(good good.cpp)\nadd_executable(bad bad.cpp)\n",
+    )
+    .unwrap();
+    fs::write(src.join("good.cpp"), "int main() { return 0; }\n").unwrap();
+    fs::write(src.join("bad.cpp"), "int main() { return nope; }\n").unwrap();
+    let out = tmp.path().join("measure");
+    let run = Command::new(env!("CARGO_BIN_EXE_buildwhy"))
+        .args(["measure", "--format", "json", "-j", "1", "--html", "--out"])
+        .arg(&out)
+        .args(["--", "-G", "Unix Makefiles"])
+        .current_dir(&src)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(stderr.contains("covers only the steps that finished"), "{stderr}");
+    // `good` was still built and timed, and the page was written.
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(report["steps"], 2, "{report:#}");
+    let note = report["notes"][0].as_str().unwrap();
+    assert!(note.starts_with("The build failed"), "{note}");
+    let page = fs::read_to_string(out.join("buildwhy-report.html")).unwrap();
+    assert!(page.contains("The build failed"));
+}
