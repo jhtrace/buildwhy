@@ -18,8 +18,8 @@ use buildwhy::schedule::Order;
 use buildwhy::targets::Targets;
 use buildwhy::timing::{self, TimeReport};
 use buildwhy::{
-    advice, compdb, deps, explain, files, html, includes, make, measure, ninja, ninja_log, presets, probe,
-    record, settings, targets, trace,
+    advice, compdb, deps, duplicates, explain, files, html, includes, make, measure, ninja, ninja_log,
+    presets, probe, record, settings, targets, trace,
 };
 
 /// Explains why a CMake build (Ninja or Make) rebuilds, where the time goes,
@@ -70,6 +70,11 @@ enum Command {
     /// file in compile_commands.json, so only use it on a build you trust.
     /// Writes nothing.
     Includes(IncludesArgs),
+    /// Templates and inline functions that many files compile and the
+    /// linker then throws away. Reads the object files with nm, and
+    /// compiles a few files again to time code generation, so only use it
+    /// on a build you trust. Writes nothing.
+    Duplicates(DuplicatesArgs),
     /// Configure a separate build directory with build times turned on,
     /// build it from scratch and show the full-build report. Changes
     /// nothing in the project: the launchers and compile_commands.json are
@@ -152,6 +157,17 @@ struct IncludesArgs {
     timed_files: usize,
 }
 
+#[derive(Args, Clone)]
+struct DuplicatesArgs {
+    /// Object files to read at once (default: the number of cores).
+    #[arg(short, long)]
+    jobs: Option<usize>,
+    /// How many files to compile again to measure how long generating
+    /// code takes.
+    #[arg(long, default_value_t = 5)]
+    timed_files: usize,
+}
+
 #[derive(Args)]
 struct MeasureArgs {
     /// The project's source directory.
@@ -174,6 +190,9 @@ struct MeasureArgs {
     /// includes`).
     #[arg(long)]
     includes: bool,
+    /// Also show code the linker throws away (see `buildwhy duplicates`).
+    #[arg(long)]
+    duplicates: bool,
     /// More options for the configure step, after `--`.
     #[arg(last = true)]
     cmake_args: Vec<String>,
@@ -205,6 +224,9 @@ struct HtmlArgs {
     /// preprocessor on every file.
     #[arg(long)]
     includes: bool,
+    /// Also show code the linker throws away. Reads every object file.
+    #[arg(long)]
+    duplicates: bool,
     /// Most object files to show in the graph (the slowest ones).
     #[arg(long, default_value_t = 400)]
     graph_objects: usize,
@@ -280,6 +302,10 @@ fn run(cli: Cli) -> Result<(), String> {
             let report = include_costs(&build, &opts, &args)?;
             print_report(opts.format, &report, includes::to_blocks(&report));
         }
+        Command::Duplicates(args) => {
+            let report = duplicate_code(&build, &opts, &args)?;
+            print_report(opts.format, &report, duplicates::to_blocks(&report));
+        }
         Command::Html(args) => html_report(&build, &opts, &args)?,
         Command::Record { .. } => unreachable!("handled in main"),
         Command::Measure(_) => unreachable!("handled above"),
@@ -316,16 +342,29 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
         jobs: Some(jobs),
         timed_files: 8,
     };
+    let duplicate_args = DuplicatesArgs {
+        jobs: Some(jobs),
+        timed_files: 5,
+    };
+    let includes = || args.includes.then(|| include_costs(&build, opts, &include_args));
+    let duplicates = || {
+        args.duplicates
+            .then(|| duplicate_code(&build, opts, &duplicate_args))
+    };
     if args.html {
         let report = ReportArgs {
             full: args.full.clone(),
             ..ReportArgs::default()
         };
         let mut reports = all_reports(&build, opts, &report);
-        if args.includes {
-            reports.includes = Some(include_costs(&build, opts, &include_args));
-        }
-        print_measured(opts.format, &reports.full, reports.includes.as_ref());
+        reports.includes = includes();
+        reports.duplicates = duplicates();
+        print_measured(
+            opts.format,
+            &reports.full,
+            reports.includes.as_ref(),
+            reports.duplicates.as_ref(),
+        );
         let limits = html::Limits {
             objects: 400,
             headers: 60,
@@ -337,8 +376,8 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
         eprintln!("buildwhy: wrote {}", render::clean(&page.display().to_string()));
     } else {
         let report = full(&build, opts, &args.full);
-        let includes = args.includes.then(|| include_costs(&build, opts, &include_args));
-        print_measured(opts.format, &report, includes.as_ref());
+        let (includes, duplicates) = (includes(), duplicates());
+        print_measured(opts.format, &report, includes.as_ref(), duplicates.as_ref());
         report?;
     }
     let shown = render::clean(&dir.display().to_string());
@@ -347,33 +386,51 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// The reports `measure` prints. With JSON and `--includes`, one object
-/// holding both, so the output stays a single JSON document.
+/// The reports `measure` prints: the full build, and what else was asked
+/// for. With JSON and more than one report, one object holding them, so
+/// the output stays a single JSON document.
 fn print_measured(
     format: Format,
     full: &Result<FullReport, String>,
     include_costs: Option<&Result<includes::IncludeReport, String>>,
+    duplicate_code: Option<&Result<duplicates::DuplicateReport, String>>,
 ) {
-    let Some(include_costs) = include_costs else {
+    fn value(result: &Result<impl Serialize, String>) -> Value {
+        match result {
+            Ok(report) => json!(report),
+            Err(e) => json!({ "error": e }),
+        }
+    }
+    if include_costs.is_none() && duplicate_code.is_none() {
         if let Ok(full) = full {
             print_report(format, full, fullbuild::to_blocks(full));
         }
         return;
-    };
+    }
     if format == Format::Json {
-        let value = |r: Result<Value, &String>| r.unwrap_or_else(|e| json!({ "error": e }));
-        print_json(&json!({
-            "full": value(full.as_ref().map(|r| json!(r))),
-            "includes": value(include_costs.as_ref().map(|r| json!(r))),
-        }));
+        let mut json = Map::new();
+        json.insert("full".into(), value(full));
+        if let Some(r) = include_costs {
+            json.insert("includes".into(), value(r));
+        }
+        if let Some(r) = duplicate_code {
+            json.insert("duplicates".into(), value(r));
+        }
+        print_json(&Value::Object(json));
         return;
     }
     if let Ok(full) = full {
         print_report(format, full, fullbuild::to_blocks(full));
     }
     match include_costs {
-        Ok(r) => print_report(format, r, includes::to_blocks(r)),
-        Err(e) => eprintln!("buildwhy: {}", render::clean(e)),
+        Some(Ok(report)) => print_report(format, report, includes::to_blocks(report)),
+        Some(Err(e)) => eprintln!("buildwhy: {}", render::clean(e)),
+        None => {}
+    }
+    match duplicate_code {
+        Some(Ok(report)) => print_report(format, report, duplicates::to_blocks(report)),
+        Some(Err(e)) => eprintln!("buildwhy: {}", render::clean(e)),
+        None => {}
     }
 }
 
@@ -515,6 +572,45 @@ fn include_costs(
     Ok(includes::run(&compiles, &build.paths, &options, replay.as_ref()))
 }
 
+fn duplicate_code(
+    build: &Build,
+    opts: &Options,
+    args: &DuplicatesArgs,
+) -> Result<duplicates::DuplicateReport, String> {
+    let Some(compiles) = compdb::read(&build.dir)? else {
+        return Err(format!(
+            "this needs {} in {}. Configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON (it doesn't \
+             change what gets built), or run `buildwhy measure --duplicates`, which builds in a \
+             separate directory.",
+            compdb::FILE,
+            build.dir.display()
+        ));
+    };
+    let options = duplicates::Options {
+        jobs: args
+            .jobs
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())),
+        top: opts.top,
+        samples: args.timed_files,
+    };
+    let durations = build
+        .log
+        .as_ref()
+        .map(BuildLog::latest_durations)
+        .unwrap_or_default();
+    let replay = build.log.as_ref().and_then(|log| {
+        let (order, targets) = read_targets(build);
+        targets.ok().map(|t| fullbuild::replay(log, t, order))
+    });
+    Ok(duplicates::run(
+        &compiles,
+        &build.dir,
+        &options,
+        &durations,
+        replay.as_ref(),
+    ))
+}
+
 fn read_deps(build: &Build, opts: &Options) -> Result<Vec<DepsEntry>, String> {
     match build.generator {
         Generator::Ninja => Ok(deps::parse(&ninja::deps(&opts.ninja, &build.dir)?)),
@@ -569,6 +665,8 @@ struct Reports {
     full: Result<FullReport, String>,
     /// Only when asked for: it runs the preprocessor on every file.
     includes: Option<Result<includes::IncludeReport, String>>,
+    /// Only when asked for: it reads every object file.
+    duplicates: Option<Result<duplicates::DuplicateReport, String>>,
 }
 
 fn all_reports(build: &Build, opts: &Options, args: &ReportArgs) -> Reports {
@@ -578,6 +676,7 @@ fn all_reports(build: &Build, opts: &Options, args: &ReportArgs) -> Reports {
         headers: header_costs(build, opts, &args.headers),
         full: full(build, opts, &args.full),
         includes: None,
+        duplicates: None,
     }
 }
 
@@ -601,6 +700,9 @@ fn reports_json(build: &Build, r: &Reports) -> Map<String, Value> {
     json.insert("time".into(), value(&r.time));
     json.insert("headers".into(), value(&r.headers));
     json.insert("full".into(), value(&r.full));
+    if let Some(duplicates) = &r.duplicates {
+        json.insert("duplicates".into(), value(duplicates));
+    }
     if let Some(includes) = &r.includes {
         json.insert("includes".into(), value(includes));
     }
@@ -624,6 +726,9 @@ fn reports_blocks(build: &Build, r: &Reports, verbose: bool) -> Vec<Block> {
     if let Some(includes) = &r.includes {
         add("includes", includes.as_ref().map(includes::to_blocks));
     }
+    if let Some(duplicates) = &r.duplicates {
+        add("duplicates", duplicates.as_ref().map(duplicates::to_blocks));
+    }
     blocks.extend(advice::to_blocks(&advice_for(build, r)));
     blocks
 }
@@ -644,6 +749,13 @@ fn html_report(build: &Build, opts: &Options, args: &HtmlArgs) -> Result<(), Str
             timed_files: 8,
         };
         reports.includes = Some(include_costs(build, opts, &include_args));
+    }
+    if args.duplicates {
+        let duplicate_args = DuplicatesArgs {
+            jobs: None,
+            timed_files: 5,
+        };
+        reports.duplicates = Some(duplicate_code(build, opts, &duplicate_args));
     }
     let limits = html::Limits {
         objects: args.graph_objects,
