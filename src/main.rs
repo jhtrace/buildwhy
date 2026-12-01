@@ -178,7 +178,8 @@ struct MeasureArgs {
     /// directory must be empty or missing.
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Parallel jobs for the build (default: the number of cores).
+    /// Parallel jobs for the build (default: one per core, at most one per
+    /// 2 GB of free memory).
     #[arg(short, long)]
     jobs: Option<usize>,
     #[command(flatten)]
@@ -327,17 +328,22 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
     if opts.build_dir.is_some() {
         return Err("measure makes its own build directory; use --out instead of -C.".into());
     }
-    let jobs = args
-        .jobs
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
-    let dir = measure::run(&measure::Options {
+    let jobs = args.jobs.unwrap_or_else(measure::default_jobs);
+    let measured = measure::run(&measure::Options {
         source: &args.source,
         preset: opts.preset.as_deref(),
         out: args.out.as_deref(),
         jobs,
         cmake_args: &args.cmake_args,
     })?;
-    let build = open_build(&dir)?;
+    let dir = measured.dir;
+    // When the build failed part way, the report covers what was built
+    // before that, and the build's error is what counts.
+    let failed = |e: String| measured.build_error.clone().unwrap_or(e);
+    if measured.build_error.is_some() {
+        eprintln!("buildwhy: the build failed; reporting on the steps that finished");
+    }
+    let build = open_build(&dir).map_err(failed)?;
     let include_args = IncludesArgs {
         jobs: Some(jobs),
         timed_files: 8,
@@ -371,19 +377,24 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
             include_system: false,
         };
         let page = dir.join(html::DEFAULT_NAME);
-        let page = write_page(&build, opts, &reports, &limits, Some(&page), false)?;
+        let page = write_page(&build, opts, &reports, &limits, Some(&page), false).map_err(failed)?;
         // stdout holds only the report.
         eprintln!("buildwhy: wrote {}", render::clean(&page.display().to_string()));
     } else {
         let report = full(&build, opts, &args.full);
         let (includes, duplicates) = (includes(), duplicates());
         print_measured(opts.format, &report, includes.as_ref(), duplicates.as_ref());
-        report?;
+        report.map_err(failed)?;
     }
     let shown = render::clean(&dir.display().to_string());
     let quoted = shown.replace('\'', "'\\''");
     eprintln!("buildwhy: the build is in {shown}. Delete it when you're done: rm -rf '{quoted}'");
-    Ok(())
+    match measured.build_error {
+        Some(e) => Err(format!(
+            "{e} The report above covers only the steps that finished."
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The reports `measure` prints: the full build, and what else was asked

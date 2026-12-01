@@ -33,8 +33,17 @@ pub struct Options<'a> {
     pub cmake_args: &'a [String],
 }
 
-/// Configure and build. Returns the build directory.
-pub fn run(o: &Options) -> Result<PathBuf, String> {
+/// What `run` built.
+pub struct Measured {
+    pub dir: PathBuf,
+    /// Why the build failed, if it did. What was built before that is
+    /// still in the log, so a report can be made from it.
+    pub build_error: Option<String>,
+}
+
+/// Configure and build. An error if the build couldn't be set up; a build
+/// that fails part way still returns its directory.
+pub fn run(o: &Options) -> Result<Measured, String> {
     let source = std::fs::canonicalize(o.source).map_err(|e| format!("{}: {e}", o.source.display()))?;
     if !source.join("CMakeLists.txt").is_file() {
         return Err(format!(
@@ -104,6 +113,14 @@ pub fn run(o: &Options) -> Result<PathBuf, String> {
         .arg(&out)
         .arg("--parallel")
         .arg(o.jobs.max(1).to_string());
+    // Keep going past a failed step, so that one broken target late in the
+    // build doesn't cut the measurement short.
+    let generator = crate::build_dir::cache_value(&out, "CMAKE_GENERATOR").unwrap_or_default();
+    if generator.contains("Ninja") {
+        build.args(["--", "-k", "0"]);
+    } else if generator.contains("Makefiles") {
+        build.args(["--", "-k"]);
+    }
     // CMake applies a preset's environment only while configuring; tools
     // and custom commands that run during the build need it too.
     for (key, value) in &env {
@@ -112,19 +129,55 @@ pub fn run(o: &Options) -> Result<PathBuf, String> {
             None => build.env_remove(key),
         };
     }
-    run_step(&mut build, "cmake --build").map_err(|e| {
+    let build_error = run_step(&mut build, "cmake --build").err().map(|e| {
         // A build that runs its compilers in a container (`docker exec`)
         // fails with "chdir to cwd ... no such file or directory" when the
         // container can't see the build directory.
         format!(
-            "{e} If the build runs its compilers in a container, it may not see {}: pass \
-             --out with a directory the container sees, like one next to your usual build \
-             directory.",
+            "{e} If the compiler was \"Killed\", it ran out of memory: try fewer jobs, \
+             like -j {}. If the build runs its compilers in a container, it may not see {}: \
+             pass --out with a directory the container sees, like one next to your usual \
+             build directory.",
+            (o.jobs / 2).max(1),
             out.display()
         )
-    })?;
-    eprintln!("buildwhy: the build took {:.1} s", start.elapsed().as_secs_f64());
-    Ok(out)
+    });
+    let verb = if build_error.is_some() {
+        "failed after"
+    } else {
+        "took"
+    };
+    eprintln!(
+        "buildwhy: the build {verb} {:.1} s",
+        start.elapsed().as_secs_f64()
+    );
+    Ok(Measured {
+        dir: out,
+        build_error,
+    })
+}
+
+/// Memory to allow for each compile job. Big C++ files can take more
+/// than this with GCC, but most take less.
+const MEMORY_PER_JOB: u64 = 2 << 30;
+
+/// How many jobs to build with when `-j` isn't given: one per core, but no
+/// more than the free memory allows, so the compiler isn't killed for
+/// running out of it.
+pub fn default_jobs() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    match available_memory() {
+        Some(bytes) => cores.min((bytes / MEMORY_PER_JOB) as usize).max(1),
+        None => cores,
+    }
+}
+
+/// `MemAvailable` from /proc/meminfo, in bytes. None elsewhere.
+fn available_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kib * 1024)
 }
 
 /// The cache variables `buildwhy record` goes into.
