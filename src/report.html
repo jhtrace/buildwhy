@@ -14,11 +14,20 @@
   --muted: #666666;
   --line: #e2e2de;
   --edge: rgba(60, 60, 60, 0.14);
-  --target: #257de0;
-  --object: #00a383;
-  --header: #f47230;
+  --target: #0e9fbd;
+  --object: #6a5ae0;
+  --header: #e0862b;
   --other: #9a9a9a;
-  --rebuild: #e03131;
+  --rebuild: #e5484d;
+  /* The graph sits on its own dark backdrop in both themes, so it has its
+     own, brighter colors. */
+  --graph-bg: #070a14;
+  --graph-glow: #16203d;
+  --graph-target: #48d6f0;
+  --graph-object: #9a8cff;
+  --graph-header: #ffb454;
+  --graph-rebuild: #ff5f6d;
+  --graph-text: #e4e9f7;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -29,11 +38,11 @@
     --muted: #9c9c9c;
     --line: #2c2d31;
     --edge: rgba(200, 200, 210, 0.12);
-    --target: #4a97f0;
-    --object: #00b894;
-    --header: #f07a3e;
+    --target: #3cc8e6;
+    --object: #8f80ff;
+    --header: #f3a64a;
     --other: #777777;
-    --rebuild: #ff5c5c;
+    --rebuild: #ff5f6d;
   }
 }
 * { box-sizing: border-box; }
@@ -93,9 +102,17 @@ code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wra
   margin-right: 6px;
   vertical-align: -1px;
 }
-.legend i.ring { background: none; border: 2px solid var(--rebuild); }
+.legend i.ring { background: none; border: 2px solid var(--graph-rebuild); }
 .chart { position: relative; }
-#graph { width: 100%; height: 620px; display: block; border-radius: 8px; cursor: grab; touch-action: none; }
+#graph {
+  width: 100%;
+  height: 620px;
+  display: block;
+  border-radius: 10px;
+  cursor: grab;
+  touch-action: none;
+  background: radial-gradient(ellipse at 50% 45%, var(--graph-glow) 0%, var(--graph-bg) 70%);
+}
 #graph.dragging { cursor: grabbing; }
 #timeline { width: 100%; display: block; }
 .tip {
@@ -201,9 +218,9 @@ ul.notes { margin: 0; padding-left: 20px; color: var(--muted); }
       <label><input type="checkbox" id="group"> Group object files by target</label>
     </div>
     <div class="legend">
-      <span><i style="background: var(--target)"></i>target</span>
-      <span><i style="background: var(--object)"></i>object file</span>
-      <span><i style="background: var(--header)"></i>header</span>
+      <span><i style="background: var(--graph-target)"></i>target</span>
+      <span><i style="background: var(--graph-object)"></i>object file</span>
+      <span><i style="background: var(--graph-header)"></i>header</span>
       <span><i class="ring"></i>rebuilt by the next build</span>
       <span>Size is compile time (for headers: recompile cost). Drag to turn it (shift-drag to move), scroll to zoom. Click a node to fly to it and list what it is linked to; click a target to show its object files.</span>
     </div>
@@ -678,8 +695,8 @@ function graph() {
 
   const maxMs = { header: 1, object: 1, target: 1 };
   for (const n of nodes) maxMs[n.kind] = Math.max(maxMs[n.kind], n.ms);
-  const baseSize = { header: 3, object: 3, target: 5 };
-  const extraSize = { header: 11, object: 9, target: 13 };
+  const baseSize = { header: 2.5, object: 2.5, target: 4 };
+  const extraSize = { header: 8, object: 7, target: 9 };
   for (const n of nodes) {
     n.radius = baseSize[n.kind] + extraSize[n.kind] * Math.sqrt(n.ms / maxMs[n.kind]);
   }
@@ -704,6 +721,7 @@ function graph() {
   let labelled = new Set();
   function updateShown() {
     shown = nodes.filter(isShown);
+    brain = 45 * Math.cbrt(shown.length);
     for (const n of shown) n.near = [];
     shownLinks = [];
     const seen = new Set();
@@ -759,6 +777,22 @@ function graph() {
   // graphs: on slow machines a spinning graph keeps the page busy.
   let spin = nodes.length <= 150;
 
+  // The layout is shaped like a brain: targets and their object files form
+  // the outer layer, split into two halves, and headers sit in the middle,
+  // so the links from headers to the files that include them run through
+  // the inside like nerve fibres. `brain` is the size of the outer layer.
+  const shape = { x: 1.2, y: 0.85, z: 1 };
+  let brain = 150;
+  // Each target gets its own spot on the outer layer, spread evenly (a
+  // Fibonacci sphere), so targets read as regions instead of clumping.
+  const targets = nodes.filter(n => n.kind === "target").sort((a, b) => a.name.localeCompare(b.name));
+  targets.forEach((t, i) => {
+    const y = 1 - 2 * (i + 0.5) / targets.length;
+    const around = Math.sqrt(1 - y * y);
+    const turn = i * Math.PI * (3 - Math.sqrt(5));
+    t.home = { x: Math.cos(turn) * around, y, z: Math.sin(turn) * around };
+  });
+
   function simulate() {
     const repel = 2500 * alpha;
     for (let i = 0; i < shown.length; i++) {
@@ -783,7 +817,21 @@ function graph() {
       b.vx -= dx * f; b.vy -= dy * f; b.vz -= dz * f;
     }
     for (const n of shown) {
-      n.vx -= n.x * 0.005 * alpha; n.vy -= n.y * 0.005 * alpha; n.vz -= n.z * 0.005 * alpha;
+      // Pull each node towards its layer of the ellipsoid.
+      const layer = n.kind === "header" ? 0.4 : 1;
+      const ex = n.x / shape.x, ey = n.y / shape.y, ez = n.z / shape.z;
+      const r = Math.sqrt(ex * ex + ey * ey + ez * ez) + 0.01;
+      const pull = (brain * layer - r) / r * 0.08 * alpha;
+      n.vx += ex * pull; n.vy += ey * pull; n.vz += ez * pull;
+      if (n.home) {
+        const k = 0.08 * alpha;
+        const gap = (n.home.x < 0 ? -1 : 1) * 0.1;
+        n.vx += ((n.home.x + gap) * shape.x * brain - n.x) * k;
+        n.vy += (n.home.y * shape.y * brain - n.y) * k;
+        n.vz += (n.home.z * shape.z * brain - n.z) * k;
+      }
+      // A gap down the middle between the two halves.
+      if (n.kind !== "header" && Math.abs(n.x) < brain * 0.12) n.vx += (n.x < 0 ? -0.6 : 0.6) * alpha;
       n.vx *= 0.6; n.vy *= 0.6; n.vz *= 0.6;
       n.x += n.vx; n.y += n.vy; n.z += n.vz;
     }
@@ -791,11 +839,11 @@ function graph() {
   }
 
   // Where each node lands on screen. Sets n.sx, n.sy, n.scale, n.depth.
-  function project(width, height) {
+  function project(points, width, height) {
     const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
     const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
     const f = view.focus;
-    for (const n of shown) {
+    for (const n of points) {
       const x = n.x - f.x, y = n.y - f.y;
       const z = view.threeD ? n.z - f.z : 0;
       const x1 = x * cy - z * sy;
@@ -815,7 +863,7 @@ function graph() {
   function fitToScreen(width, height) {
     const xs = shown.map(n => Math.abs(n.x)).sort((a, b) => a - b);
     const ys = shown.map(n => Math.abs(n.y)).sort((a, b) => a - b);
-    const at95 = list => list[Math.floor((list.length - 1) * 0.95)] + 20;
+    const at95 = list => list[Math.floor((list.length - 1) * 0.95)] + 50;
     fitZoom = Math.min(width / 2 / at95(xs), height / 2 / at95(ys));
     view.zoom = goal.zoom = fitZoom;
     view.panX = view.panY = goal.panX = goal.panY = 0;
@@ -856,82 +904,160 @@ function graph() {
     goal.zoom = Math.min(fitZoom * 4, room / reach);
   }
 
+  // Colors, and for each kind of node a soft glowing dot drawn once and
+  // then stamped for every node, which is much cheaper than blurring.
   const colors = {};
+  const sprites = {};
   function readColors() {
-    for (const kind of ["header", "object", "target", "rebuild", "edge", "text", "muted"]) {
-      colors[kind] = cssVar("--" + kind);
+    for (const name of ["target", "object", "header", "rebuild", "text"]) {
+      colors[name] = cssVar("--graph-" + name);
     }
+    for (const kind of ["target", "object", "header"]) sprites[kind] = glowSprite(colors[kind]);
   }
 
+  function glowSprite(color) {
+    const size = 64;
+    const sprite = document.createElement("canvas");
+    sprite.width = sprite.height = size;
+    const ctx = sprite.getContext("2d");
+    const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    g.addColorStop(0, "#ffffff");
+    g.addColorStop(0.18, color);
+    g.addColorStop(0.32, withAlpha(color, 0.35));
+    g.addColorStop(0.6, withAlpha(color, 0.08));
+    g.addColorStop(1, withAlpha(color, 0));
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    return sprite;
+  }
+
+  // "#rrggbb" with an alpha, as rgba().
+  function withAlpha(hex, a) {
+    const n = parseInt(hex.slice(1), 16);
+    return "rgba(" + (n >> 16) + ", " + ((n >> 8) & 255) + ", " + (n & 255) + ", " + a + ")";
+  }
+
+  // When full frames come too slowly (no GPU, big graph), frames are drawn
+  // the quick way while the graph moves: plain dots and straight lines.
+  // The glow and the curves come back on the frame where everything stops.
   let size = null;
   let fitted = false;
-  function draw() {
+  function draw(quick) {
     if (!size) size = fitCanvas(canvas);
     const { ctx, width, height } = size;
     if (!fitted && alpha < 0.35) {
       fitToScreen(width, height);
       fitted = true;
     }
-    project(width, height);
+    project(shown, width, height);
     ctx.clearRect(0, 0, width, height);
+    // Light adds up where things overlap, like in a scan.
+    if (!quick) ctx.globalCompositeOperation = "lighter";
 
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = colors.edge;
-    ctx.beginPath();
-    for (const [a, b] of shownLinks) {
-      if (highlight && !(highlight.has(a) && highlight.has(b))) continue;
-      ctx.moveTo(a.sx, a.sy);
-      ctx.lineTo(b.sx, b.sy);
+    // A faint glow the shape of the outer layer, so the graph reads as one
+    // body. It turns with the view.
+    if (view.threeD && !quick) {
+      const c = { x: 0, y: 0, z: 0 };
+      project([c], width, height);
+      const rx = brain * c.scale * Math.hypot(shape.x * Math.cos(view.yaw), shape.z * Math.sin(view.yaw)) * 1.15;
+      const ry = brain * c.scale * shape.y * 1.25;
+      ctx.save();
+      ctx.translate(c.sx, c.sy);
+      ctx.scale(rx, ry);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      g.addColorStop(0, "rgba(70, 110, 255, 0.10)");
+      g.addColorStop(0.7, "rgba(70, 110, 255, 0.05)");
+      g.addColorStop(1, "rgba(70, 110, 255, 0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, 1, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.restore();
     }
-    ctx.stroke();
+
+    // Links bow towards the middle of the view, so they bundle like fibres.
+    // One path per color keeps this to a few draw calls.
+    const cx = width / 2 + view.panX, cy = height / 2 + view.panY;
+    const lit = highlight !== null;
+    ctx.lineWidth = lit ? 1.2 : 0.8;
+    for (const kind of ["header", "object", "target"]) {
+      ctx.strokeStyle = withAlpha(colors[kind], lit ? 0.55 : 0.12);
+      ctx.beginPath();
+      for (const [a, b] of shownLinks) {
+        if (a.kind !== kind) continue;
+        if (lit && !(highlight.has(a) && highlight.has(b))) continue;
+        ctx.moveTo(a.sx, a.sy);
+        if (quick) {
+          ctx.lineTo(b.sx, b.sy);
+        } else {
+          const mx = (a.sx + b.sx) / 2, my = (a.sy + b.sy) / 2;
+          ctx.quadraticCurveTo(mx + (cx - mx) * 0.3, my + (cy - my) * 0.3, b.sx, b.sy);
+        }
+      }
+      ctx.stroke();
+    }
 
     // Far nodes first, so near ones are drawn on top.
     const order = shown.slice().sort((a, b) => b.depth - a.depth);
     for (const n of order) {
-      const lit = !highlight || highlight.has(n);
+      const on = !highlight || highlight.has(n);
       const r = Math.max(1.5, n.radius * Math.sqrt(n.scale));
-      ctx.globalAlpha = lit ? (view.threeD ? Math.min(1, Math.max(0.35, 1 - n.depth / 600)) : 0.92) : 0.08;
-      ctx.fillStyle = colors[n.kind];
-      ctx.beginPath();
-      ctx.arc(n.sx, n.sy, r, 0, 2 * Math.PI);
-      ctx.fill();
-      if (n.rebuild) {
-        ctx.lineWidth = 2.5;
-        ctx.strokeStyle = colors.rebuild;
-        ctx.stroke();
-      }
-      // An opened target gets a dashed ring around its object files' spot.
-      if (n.kind === "target" && grouped && opened.has(n)) {
-        ctx.setLineDash([3, 3]);
-        ctx.lineWidth = 1.5;
-        ctx.strokeStyle = colors.target;
+      const fade = view.threeD ? Math.min(1, Math.max(0.3, 1 - n.depth / 600)) : 0.95;
+      ctx.globalAlpha = on ? fade * 0.9 : 0.06;
+      if (quick) {
+        ctx.fillStyle = colors[n.kind];
         ctx.beginPath();
-        ctx.arc(n.sx, n.sy, r + 4, 0, 2 * Math.PI);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-      if (n === hovered || n === selected) {
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = colors.text;
-        ctx.beginPath();
-        ctx.arc(n.sx, n.sy, r + (n === selected ? 5 : 0), 0, 2 * Math.PI);
-        ctx.stroke();
+        ctx.arc(n.sx, n.sy, r, 0, 2 * Math.PI);
+        ctx.fill();
+      } else {
+        const glow = r * 2.8;
+        ctx.drawImage(sprites[n.kind], n.sx - glow, n.sy - glow, glow * 2, glow * 2);
       }
       n.screenRadius = r;
     }
     ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
 
-    ctx.font = "12px system-ui, sans-serif";
+    // Rings: what the next build redoes, opened targets, hover and pick.
+    for (const n of shown) {
+      if (highlight && !highlight.has(n)) continue;
+      const r = n.screenRadius;
+      if (n.rebuild) ring(ctx, n, r + 1.5, withAlpha(colors.rebuild, 0.75), 1);
+      if (n.kind === "target" && grouped && opened.has(n)) ring(ctx, n, r + 5, colors.target, 1, [3, 3]);
+      if (n === hovered || n === selected) ring(ctx, n, r + (n === selected ? 7 : 3), colors.text, 1.5);
+    }
+
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(5, 8, 18, 0.6)";
     ctx.fillStyle = colors.text;
     for (const n of shown) {
       const wanted = highlight ? highlight.has(n) && highlight.size < 40 : labelled.has(n);
-      if (wanted || n === hovered) ctx.fillText(n.label + (n.ms ? "  " + fmtMs(n.ms) : ""), n.sx + n.screenRadius + 3, n.sy + 4);
+      if (!wanted && n !== hovered) continue;
+      const text = n.label + (n.ms ? "  " + fmtMs(n.ms) : "");
+      const x = n.sx + n.screenRadius + 5, y = n.sy + 4;
+      ctx.strokeText(text, x, y);
+      ctx.fillText(text, x, y);
     }
+  }
+
+  function ring(ctx, n, r, color, width, dash) {
+    ctx.setLineDash(dash || []);
+    ctx.lineWidth = width;
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.arc(n.sx, n.sy, r, 0, 2 * Math.PI);
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   // Draw only when something changed. A frame keeps asking for the next one
   // while the layout settles, the camera flies or the graph spins.
   let frameAsked = false;
+  let lastFrame = 0;
+  let slowFrames = 0;
+  let quickWay = false;
   function redraw() {
     if (!frameAsked) {
       frameAsked = true;
@@ -950,7 +1076,16 @@ function graph() {
       moving = true;
     }
     if (moveCamera()) moving = true;
-    draw();
+    const now = performance.now();
+    const busy = moving || dragging !== null;
+    // Three full frames in a row slower than 30 a second while the layout
+    // settles or the camera flies: this machine needs the quick way.
+    // (Not while dragging, where frames only come as fast as the mouse.)
+    if (moving && !quickWay && lastFrame && now - lastFrame > 33) slowFrames++;
+    else if (!quickWay) slowFrames = 0;
+    if (slowFrames >= 3) quickWay = true;
+    lastFrame = moving ? now : 0;
+    draw(busy && quickWay);
     if (moving) redraw();
   }
 
@@ -1166,6 +1301,7 @@ function graph() {
       select(n);
     }
     dragging = null;
+    redraw();
     canvas.classList.remove("dragging");
   });
   canvas.addEventListener("pointerleave", () => {
@@ -1244,7 +1380,7 @@ function graph() {
   updateShown();
   showOverview();
   // Let the layout settle before the first picture.
-  for (let i = 0; i < 120; i++) simulate();
+  for (let i = 0; i < 200; i++) simulate();
   redraw();
 }
 
