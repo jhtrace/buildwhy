@@ -1,34 +1,103 @@
 # buildwhy
 
-A small command line tool for CMake projects built with Ninja or Make. Point
-it at a build directory and it tells you:
+Find out what makes a CMake build slow, and what to change first.
 
-- why the next build is going to rebuild things,
-- where the last build spent its time,
-- which headers are the most expensive to change or to parse,
-- what bounds a full build from scratch, and which changes would make it
-  faster, with the time each one would save.
+buildwhy reads the build directory of a C or C++ project built with Ninja or
+Make. It can also time a clean build for you in a separate directory. Then it
+points at the targets, files and `#include` lines that cost the most, and
+says how much each fix would save. It doesn't touch your CMakeLists.txt,
+presets or build settings.
 
-With Ninja it only reads what Ninja already keeps in the build directory
-(`.ninja_log`, `.ninja_deps`) and asks Ninja for a dry run with `-d explain`.
-With Make it reads the makefiles CMake generated and the compilers'
-dependency files. You don't need to change your CMakeLists.txt. If you build
-with clang and `-ftime-trace`, it reads those traces too.
+![The dependency graph of fmt's build, turning, then flying to include/fmt/format.h](docs/images/graph.gif)
 
-```console
-$ touch include/fmt/ranges.h
-$ buildwhy why -C build
-Why will it rebuild?
---------------------
-17 steps will run: 9 directly caused, 8 as a consequence. Last time they took about 47.6 s of CPU time.
+*The dependency graph from `buildwhy html` for fmt's tests. Node size is
+compile time. Picking `format.h` shows the 22 targets that include it.*
 
-  1. Header include/fmt/ranges.h changed. 9 object files include it, so they recompile
-     (targets: ranges-test 2, compile-test 1, enforce-checks-test 1, ...). (~45.3 s)
+## Quick start
+
+Install a prebuilt binary (Linux x86_64 shown, [other platforms](#installing)):
+
+```sh
+curl -LO https://github.com/jhtrace/buildwhy/releases/latest/download/buildwhy-x86_64-unknown-linux-musl.tar.gz
+tar xzf buildwhy-x86_64-unknown-linux-musl.tar.gz
+mkdir -p ~/.local/bin && install -m 755 buildwhy-x86_64-unknown-linux-musl/buildwhy ~/.local/bin/
 ```
 
-`ninja -d explain` on its own prints one line per step. buildwhy groups those
-lines by what actually changed, so a touched header shows up once instead of
-forty times.
+Then, from your project's source directory:
+
+```sh
+buildwhy measure --preset dev --includes --html
+```
+
+This builds the project from scratch in `~/.cache/buildwhy`, leaves your own
+build directory alone, and prints the report. Use the name of your configure
+preset, or leave out `--preset` for CMake's defaults.
+
+## An example: fmt
+
+Here is a clean build of [fmt](https://github.com/fmtlib/fmt) 11.1.4 with its
+tests: Debug, GCC 13.3, Unix Makefiles, on a 4-core machine.
+
+```sh
+cd fmt
+buildwhy measure --probe --includes --html -- -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Debug
+```
+
+The start of the report:
+
+```console
+What bounds a full build?
+-------------------------
+72 steps, 35.9 s wall time, 2m 03s CPU time. At most 4 steps at once (4 cores here), 3.4 on average.
+
+Critical path: with unlimited jobs the build would still take 15.0 s, for this chain of targets.
+
+  Target       Slowest compile    Link  Slowest file
+  -----------  ---------------  ------  ----------------------------------------------------
+  gtest                  5.1 s    0 ms  test/gtest/CMakeFiles/gtest.dir/gmock-gtest-all.cc.o
+  test-main              1.1 s    0 ms  test/CMakeFiles/test-main.dir/gtest-extra.cc.o
+  chrono-test            8.5 s  235 ms  test/CMakeFiles/chrono-test.dir/chrono-test.cc.o
+```
+
+And further down, the `#include` lines that bring in the most code:
+
+```console
+Over a full build the compiler reads 120.5 MB of code for 50 files. 98% of it comes from headers.
+Parsing takes about 359 ms per MB here (timed on 8 files), so that is about 43.3 s of CPU time
+before any code is generated.
+
+  Where                         Include                                Files     Code  Parse time
+  ----------------------------  -------------------------------------  -----  -------  ----------
+  18 source files               #include "gtest-extra.h"                  18  27.8 MB      10.0 s
+  13 source files               #include "gtest/gtest.h"                  13  22.7 MB       8.1 s
+  include/fmt/os.h:11           #include "format.h"                       21  19.0 MB       6.8 s
+  test/gtest-extra.h:16         #include "gmock/gmock.h"                  14  17.9 MB       6.4 s
+  include/fmt/format.h:44       #  include <cmath>    // std::signbit     41  12.1 MB       4.4 s
+```
+
+What that says about this build:
+
+- About a third of the CPU time (43 of 123 s) goes into parsing headers.
+  Most of it comes from a handful of lines. The top two are in the tests:
+  `gtest-extra.h` brings in all of gmock and gtest.
+- `include/fmt/os.h` pulls in all of `format.h` on line 11, which costs 6.8 s
+  over 21 files.
+- More cores won't help much past a point: even with unlimited jobs the
+  chain gtest, test-main, chrono-test takes 15 s.
+- With `--probe`, buildwhy compiled 8 files again without debug info. That
+  was 9 to 18% faster, about 4.2 s of wall time for the whole build.
+
+The same run with `--html` writes one HTML page with the graph above and
+these sections, among others:
+
+![Include lines that cost the most, as a bar chart](docs/images/includes.png)
+
+![Timeline of the build, one row per parallel job](docs/images/timeline.png)
+
+![Full build section: critical path and suggestions with the time each saves](docs/images/full-build.png)
+
+These numbers are from one machine and will differ on yours. The savings are
+estimates from a model of the build, see [Limitations](#limitations).
 
 ## Installing
 
@@ -80,6 +149,23 @@ buildwhy full --probe     # same, with header, PCH and debug info costs measured
 buildwhy includes         # which #include lines make the compiler read the most
 buildwhy html             # everything as one HTML page with pictures
 ```
+
+For example, after touching a header in fmt:
+
+```console
+$ touch include/fmt/ranges.h
+$ buildwhy why -C build
+Why will it rebuild?
+--------------------
+17 steps will run: 9 directly caused, 8 as a consequence. Last time they took about 47.6 s of CPU time.
+
+  1. Header include/fmt/ranges.h changed. 9 object files include it, so they recompile
+     (targets: ranges-test 2, compile-test 1, enforce-checks-test 1, ...). (~45.3 s)
+```
+
+`ninja -d explain` on its own prints one line per step. buildwhy groups those
+lines by what actually changed, so a touched header shows up once instead of
+forty times.
 
 Options that work everywhere:
 
