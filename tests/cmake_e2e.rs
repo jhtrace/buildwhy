@@ -737,3 +737,37 @@ fn duplicate_code_in_object_files() {
     // The build log holds a full build, so there is a wall time.
     assert!(r["replay_jobs"].as_u64().is_some(), "{r:#}");
 }
+
+#[test]
+fn include_lines_get_git_blame_and_owners() {
+    let Some(p) = Project::new("") else { return };
+    if !have("git") {
+        return;
+    }
+    let git = |args: &[&str]| {
+        sh(Command::new("git")
+            .arg("-C")
+            .arg(&p.src)
+            .args(["-c", "user.name=Ann Example", "-c", "user.email=ann@example.com"])
+            .args(args));
+    };
+    fs::write(p.src.join("CODEOWNERS"), "* @everyone\n/src/common.h @core\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "CMakeLists.txt", "CODEOWNERS", "src"]);
+    git(&["commit", "-q", "-m", "First"]);
+    let r = json(&["includes", "-C", &p.b(), "--format", "json", "--timed-files", "1"]);
+    assert_eq!(r["has_owners"], true, "{r:#}");
+    let lines = r["lines"].as_array().unwrap();
+    let string = lines
+        .iter()
+        .find(|l| l["file"] == "src/common.h")
+        .expect("a line in common.h");
+    assert_eq!(string["added"]["author"], "Ann Example", "{r:#}");
+    assert_eq!(string["added"]["summary"], "First");
+    assert_eq!(string["owners"], serde_json::json!(["@core"]));
+    let common = lines
+        .iter()
+        .find(|l| l["text"] == "#include \"common.h\"")
+        .expect("common.h from the sources");
+    assert_eq!(common["owners"], serde_json::json!(["@everyone"]), "{r:#}");
+}

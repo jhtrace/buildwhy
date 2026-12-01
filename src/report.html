@@ -529,7 +529,8 @@ function includeSection() {
       el("div", { class: "bar", style: "width: " + (value(line) / max) * 100 + "%; background: var(--header)" }),
       el("div", { class: "value" },
         (line.wall_saving_ms != null ? "ends " + fmtMs(line.wall_saving_ms) + " sooner; parse " : "") +
-        (line.ms != null ? fmtMs(line.ms) + ", " : "") + fmtBytes(line.bytes) + " in " + files(line.files))
+        (line.ms != null ? fmtMs(line.ms) + ", " : "") + fmtBytes(line.bytes) + " in " + files(line.files) +
+        addedText(line))
     );
   }
   box.append(grid);
@@ -576,6 +577,17 @@ function duplicateSection() {
   }
   box.append(grid);
   for (const note of r.notes) box.append(el("p", { class: "muted" }, richText(note)));
+}
+
+// "; added 2024-06-16 by Jane Doe (febd8ed5fe), owners @core"
+function addedText(line) {
+  let text = "";
+  const a = line.added;
+  if (a) {
+    text += a.commit ? "; added " + a.date + " by " + a.author + " (" + a.commit + ")" : "; not committed yet";
+  }
+  if (line.owners && line.owners.length) text += ", owners " + line.owners.join(" ");
+  return text;
 }
 
 function fmtBytes(bytes) {
