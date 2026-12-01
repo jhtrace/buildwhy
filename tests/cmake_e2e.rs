@@ -617,6 +617,28 @@ fn measure_builds_elsewhere_and_leaves_the_project_alone() {
         ["CMakeLists.txt", "CMakePresets.json", "a.cpp", "main.cpp"]
     );
 
+    // With --includes, JSON output is still one document.
+    let both = Command::new(env!("CARGO_BIN_EXE_buildwhy"))
+        .args([
+            "--preset",
+            "dev",
+            "measure",
+            "--format",
+            "json",
+            "-j",
+            "2",
+            "--includes",
+            "--out",
+        ])
+        .arg(&out)
+        .current_dir(&src)
+        .output()
+        .unwrap();
+    assert!(both.status.success(), "{}", String::from_utf8_lossy(&both.stderr));
+    let both: serde_json::Value = serde_json::from_slice(&both.stdout).unwrap();
+    assert_eq!(both["full"]["steps"], 3, "{both:#}");
+    assert_eq!(both["includes"]["files"], 2, "{both:#}");
+
     // A second run starts from scratch in the same place.
     assert!(measure().status.success());
 

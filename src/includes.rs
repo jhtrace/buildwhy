@@ -145,7 +145,7 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options) -> IncludeRep
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(c) = compiles.get(i) else { break };
-                    let result = preprocess(c);
+                    let result = preprocess(c, base_args(c));
                     let mut totals = totals.lock().unwrap_or_else(|e| e.into_inner());
                     match result {
                         Ok(scan) => totals.add(i, scan),
@@ -301,8 +301,7 @@ impl Totals {
 
 /// Run the preprocessor on one file and sum up its output as it streams
 /// in, so a big file never has to fit in memory.
-fn preprocess(c: &Compile) -> Result<Scan, String> {
-    let mut args = base_args(c);
+fn preprocess(c: &Compile, mut args: Vec<String>) -> Result<Scan, String> {
     args.extend(["-E".to_string(), c.file.to_string_lossy().into_owned()]);
     let (program, rest) = args.split_first().ok_or("empty compile command")?;
     // Errors go to a file: a pipe that nobody reads could fill up and
@@ -471,7 +470,9 @@ fn line_marker(line: &[u8]) -> Option<Marker> {
 }
 
 /// Time `-fsyntax-only` on a few files of different sizes, and return the
-/// milliseconds per byte of preprocessed code for each.
+/// milliseconds per byte of preprocessed code for each. Without
+/// precompiled headers: a file that loads one parses much less text than
+/// its preprocessor output shows.
 fn time_samples(compiles: &[Compile], sizes: &[(usize, u64)], count: usize) -> Vec<f64> {
     let mut by_size: Vec<(usize, u64)> = sizes.iter().filter(|s| s.1 > 0).copied().collect();
     by_size.sort_by_key(|s| (s.1, s.0));
@@ -483,9 +484,16 @@ fn time_samples(compiles: &[Compile], sizes: &[(usize, u64)], count: usize) -> V
     let mut rates = Vec::new();
     for k in 0..count {
         // Spread over the sizes, biggest included.
-        let (index, bytes) = by_size[(by_size.len() - 1) * (k + 1) / count];
+        let (index, _) = by_size[(by_size.len() - 1) * (k + 1) / count];
         let c = &compiles[index];
-        let mut args = base_args(c);
+        let base = without_pch(base_args(c));
+        let Ok(bytes) = preprocess(c, base.clone()).map(|scan| scan.total_bytes) else {
+            continue;
+        };
+        if bytes == 0 {
+            continue;
+        }
+        let mut args = base;
         args.extend(["-fsyntax-only".to_string(), c.file.to_string_lossy().into_owned()]);
         let Some((program, rest)) = args.split_first() else {
             continue;
@@ -504,6 +512,26 @@ fn time_samples(compiles: &[Compile], sizes: &[(usize, u64)], count: usize) -> V
         }
     }
     rates
+}
+
+/// The arguments without CMake's precompiled header: `-include
+/// .../cmake_pch.hxx` for GCC, and with clang also `-Xclang -include-pch
+/// -Xclang .../cmake_pch.hxx.pch`.
+fn without_pch(args: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for arg in args {
+        if arg.contains("cmake_pch") {
+            while out
+                .last()
+                .is_some_and(|a| matches!(a.as_str(), "-include" | "-include-pch" | "-Xclang"))
+            {
+                out.pop();
+            }
+            continue;
+        }
+        out.push(arg);
+    }
+    out
 }
 
 fn median(mut values: Vec<f64>) -> Option<f64> {
@@ -761,6 +789,21 @@ mod tests {
         let key = (PathBuf::from("/p/m.cpp"), 1, PathBuf::from("/p/x.def"));
         assert_eq!(totals.lines[&key], (1, 20));
         assert_eq!(totals.headers[Path::new("/p/x.def")], (1, 20));
+    }
+
+    #[test]
+    fn pch_flags_are_dropped() {
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            without_pch(args("g++ -Winvalid-pch -include /b/cmake_pch.hxx -O2")),
+            args("g++ -Winvalid-pch -O2")
+        );
+        assert_eq!(
+            without_pch(args(
+                "clang++ -Xclang -include-pch -Xclang /b/cmake_pch.hxx.pch -Xclang -include -Xclang /b/cmake_pch.hxx -g"
+            )),
+            args("clang++ -g")
+        );
     }
 
     #[test]
