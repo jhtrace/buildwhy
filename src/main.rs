@@ -17,8 +17,8 @@ use buildwhy::render::{self, Block, Format};
 use buildwhy::schedule::Order;
 use buildwhy::timing::{self, TimeReport};
 use buildwhy::{
-    advice, compdb, deps, explain, files, html, make, measure, ninja, ninja_log, presets, probe, record,
-    settings, targets, trace,
+    advice, compdb, deps, explain, files, html, includes, make, measure, ninja, ninja_log, presets, probe,
+    record, settings, targets, trace,
 };
 
 /// Explains why a CMake build (Ninja or Make) rebuilds, where the time goes,
@@ -64,6 +64,11 @@ enum Command {
     /// What bounds a full (from scratch) build, and what would make it
     /// faster, with estimated savings.
     Full(FullArgs),
+    /// Which #include lines make the compiler read the most code, and
+    /// roughly how long parsing it takes. Runs the preprocessor on every
+    /// file in compile_commands.json, so only use it on a build you trust.
+    /// Writes nothing.
+    Includes(IncludesArgs),
     /// Configure a separate build directory with build times turned on,
     /// build it from scratch and show the full-build report. Changes
     /// nothing in the project: the launchers and compile_commands.json are
@@ -135,6 +140,17 @@ impl Default for FullArgs {
     }
 }
 
+#[derive(Args, Clone)]
+struct IncludesArgs {
+    /// Files to preprocess at once (default: the number of cores).
+    #[arg(short, long)]
+    jobs: Option<usize>,
+    /// How many files to compile with -fsyntax-only to measure how fast
+    /// the compiler parses.
+    #[arg(long, default_value_t = 8)]
+    timed_files: usize,
+}
+
 #[derive(Args)]
 struct MeasureArgs {
     /// The project's source directory.
@@ -153,6 +169,10 @@ struct MeasureArgs {
     /// Also write the HTML page (into the build directory).
     #[arg(long)]
     html: bool,
+    /// Also show which #include lines cost the most (see `buildwhy
+    /// includes`).
+    #[arg(long)]
+    includes: bool,
     /// More options for the configure step, after `--`.
     #[arg(last = true)]
     cmake_args: Vec<String>,
@@ -180,6 +200,10 @@ struct HtmlArgs {
     /// Open the page in your browser once it is written.
     #[arg(long)]
     open: bool,
+    /// Also show which #include lines cost the most. Runs the
+    /// preprocessor on every file.
+    #[arg(long)]
+    includes: bool,
     /// Most object files to show in the graph (the slowest ones).
     #[arg(long, default_value_t = 400)]
     graph_objects: usize,
@@ -251,6 +275,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         }
+        Command::Includes(args) => {
+            let report = include_costs(&build, &opts, &args)?;
+            print_report(opts.format, &report, includes::to_blocks(&report));
+        }
         Command::Html(args) => html_report(&build, &opts, &args)?,
         Command::Record { .. } => unreachable!("handled in main"),
         Command::Measure(_) => unreachable!("handled above"),
@@ -283,14 +311,26 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
         cmake_args: &args.cmake_args,
     })?;
     let build = open_build(&dir)?;
+    let include_args = IncludesArgs {
+        jobs: Some(jobs),
+        timed_files: 8,
+    };
     if args.html {
         let report = ReportArgs {
             full: args.full.clone(),
             ..ReportArgs::default()
         };
-        let reports = all_reports(&build, opts, &report);
+        let mut reports = all_reports(&build, opts, &report);
         if let Ok(full) = &reports.full {
             print_report(opts.format, full, fullbuild::to_blocks(full));
+        }
+        if args.includes {
+            let result = include_costs(&build, opts, &include_args);
+            match &result {
+                Ok(r) => print_report(opts.format, r, includes::to_blocks(r)),
+                Err(e) => eprintln!("buildwhy: {}", render::clean(e)),
+            }
+            reports.includes = Some(result);
         }
         let limits = html::Limits {
             objects: 400,
@@ -304,6 +344,10 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
     } else {
         let report = full(&build, opts, &args.full)?;
         print_report(opts.format, &report, fullbuild::to_blocks(&report));
+        if args.includes {
+            let report = include_costs(&build, opts, &include_args)?;
+            print_report(opts.format, &report, includes::to_blocks(&report));
+        }
     }
     let shown = render::clean(&dir.display().to_string());
     let quoted = shown.replace('\'', "'\\''");
@@ -413,6 +457,33 @@ fn full(build: &Build, opts: &Options, args: &FullArgs) -> Result<FullReport, St
     }))
 }
 
+fn include_costs(
+    build: &Build,
+    opts: &Options,
+    args: &IncludesArgs,
+) -> Result<includes::IncludeReport, String> {
+    let Some(compiles) = compdb::read(&build.dir)? else {
+        return Err(format!(
+            "this needs {} in {}. Configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON (it doesn't \
+             change what gets built), or run `buildwhy measure --includes`, which builds in a \
+             separate directory.",
+            compdb::FILE,
+            build.dir.display()
+        ));
+    };
+    if settings::compiler(&build.dir).is_some_and(|c| c.kind == settings::CompilerKind::Other) {
+        return Err("this needs GCC or clang.".into());
+    }
+    let options = includes::Options {
+        jobs: args
+            .jobs
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())),
+        top: opts.top,
+        samples: args.timed_files,
+    };
+    Ok(includes::run(&compiles, &build.paths, &options))
+}
+
 fn read_deps(build: &Build, opts: &Options) -> Result<Vec<DepsEntry>, String> {
     match build.generator {
         Generator::Ninja => Ok(deps::parse(&ninja::deps(&opts.ninja, &build.dir)?)),
@@ -465,6 +536,8 @@ struct Reports {
     time: Result<TimeReport, String>,
     headers: Result<HeaderReport, String>,
     full: Result<FullReport, String>,
+    /// Only when asked for: it runs the preprocessor on every file.
+    includes: Option<Result<includes::IncludeReport, String>>,
 }
 
 fn all_reports(build: &Build, opts: &Options, args: &ReportArgs) -> Reports {
@@ -473,6 +546,7 @@ fn all_reports(build: &Build, opts: &Options, args: &ReportArgs) -> Reports {
         time: time(build, opts),
         headers: header_costs(build, opts, &args.headers),
         full: full(build, opts, &args.full),
+        includes: None,
     }
 }
 
@@ -496,6 +570,9 @@ fn reports_json(build: &Build, r: &Reports) -> Map<String, Value> {
     json.insert("time".into(), value(&r.time));
     json.insert("headers".into(), value(&r.headers));
     json.insert("full".into(), value(&r.full));
+    if let Some(includes) = &r.includes {
+        json.insert("includes".into(), value(includes));
+    }
     json.insert("advice".into(), json!(advice_for(build, r)));
     json
 }
@@ -513,6 +590,9 @@ fn reports_blocks(build: &Build, r: &Reports, verbose: bool) -> Vec<Block> {
     add("time", r.time.as_ref().map(timing::to_blocks));
     add("headers", r.headers.as_ref().map(headers::to_blocks));
     add("full build", r.full.as_ref().map(fullbuild::to_blocks));
+    if let Some(includes) = &r.includes {
+        add("includes", includes.as_ref().map(includes::to_blocks));
+    }
     blocks.extend(advice::to_blocks(&advice_for(build, r)));
     blocks
 }
@@ -526,7 +606,14 @@ fn advice_for(build: &Build, r: &Reports) -> Vec<advice::Advice> {
 }
 
 fn html_report(build: &Build, opts: &Options, args: &HtmlArgs) -> Result<(), String> {
-    let reports = all_reports(build, opts, &args.report);
+    let mut reports = all_reports(build, opts, &args.report);
+    if args.includes {
+        let include_args = IncludesArgs {
+            jobs: None,
+            timed_files: 8,
+        };
+        reports.includes = Some(include_costs(build, opts, &include_args));
+    }
     let limits = html::Limits {
         objects: args.graph_objects,
         headers: args.graph_headers,
