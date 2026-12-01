@@ -503,9 +503,15 @@ function includeSection() {
       fmtMs(r.ms_per_mb * r.total_bytes / 1e6) + " of CPU time.";
   }
   text += " The cost of a header is counted on the line that includes it first in each file.";
+  if (r.replay_jobs != null) {
+    text += " The bars show how much sooner the whole build would end without the line, from replaying" +
+      " the last build with " + r.replay_jobs + " jobs. Lines in files that the rest of the build waits" +
+      " for save the most; savings of different lines don't add up.";
+  }
   document.getElementById("includes-summary").textContent = text;
 
-  const value = line => line.ms != null ? line.ms : line.bytes;
+  const value = line =>
+    line.wall_saving_ms != null ? line.wall_saving_ms : line.ms != null ? line.ms : line.bytes;
   const max = Math.max(...r.lines.map(value), 1);
   const grid = el("div", { class: "bars" });
   for (const line of r.lines) {
@@ -516,6 +522,7 @@ function includeSection() {
       el("div", {}, place, " ", el("code", {}, line.text || line.header)),
       el("div", { class: "bar", style: "width: " + (value(line) / max) * 100 + "%; background: var(--header)" }),
       el("div", { class: "value" },
+        (line.wall_saving_ms != null ? "ends " + fmtMs(line.wall_saving_ms) + " sooner; parse " : "") +
         (line.ms != null ? fmtMs(line.ms) + ", " : "") + fmtBytes(line.bytes) + " in " + files(line.files))
     );
   }
