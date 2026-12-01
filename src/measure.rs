@@ -6,6 +6,11 @@
 //! linker launcher and turns on compile_commands.json, all as `-D` options
 //! on the command line, then builds it from scratch. The project's source
 //! tree, its presets and its usual build directory stay as they are.
+//!
+//! With a preset, the build directory goes next to the preset's own
+//! (`build/dev` -> `build/dev-buildwhy`). Builds that run their compilers
+//! in a container usually mount only the source tree, so a directory
+//! elsewhere wouldn't be visible inside it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,7 +25,8 @@ const MARKER: &str = ".buildwhy-measure";
 pub struct Options<'a> {
     pub source: &'a Path,
     pub preset: Option<&'a str>,
-    /// Build directory. A default under the user's cache dir if None.
+    /// Build directory. A default next to the preset's, or under the
+    /// user's cache dir, if None.
     pub out: Option<&'a Path>,
     pub jobs: usize,
     /// More arguments for the configure step.
@@ -38,7 +44,7 @@ pub fn run(o: &Options) -> Result<PathBuf, String> {
     }
     let out = match o.out {
         Some(out) => std::path::absolute(out).map_err(|e| e.to_string())?,
-        None => default_dir(&source)?,
+        None => default_dir(&source, o.preset)?,
     };
     // `absolute` keeps `..`, so compare the real path when there is one.
     let real_out = std::fs::canonicalize(&out).unwrap_or_else(|_| out.clone());
@@ -68,7 +74,25 @@ pub fn run(o: &Options) -> Result<PathBuf, String> {
         None => configure.arg("-S").arg(&source),
     };
     configure.arg("-B").arg(&out);
-    configure.args(configure_args(exe));
+    let env = match o.preset {
+        Some(name) => presets::environment_vars(&source, name)?,
+        None => Vec::new(),
+    };
+    let mut args = vec!["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_string()];
+    for var in LAUNCHERS {
+        let theirs = launcher_in_use(&source, o.preset, &env, var)?;
+        let launcher = chain(exe, theirs.as_deref());
+        if let Some(theirs) = &theirs
+            && !launcher.ends_with(theirs.as_str())
+        {
+            // A compiler cache or a second recorder was dropped.
+            eprintln!(
+                "buildwhy: {var} is {launcher} here, not {theirs}, so every file is compiled and logged once"
+            );
+        }
+        args.push(format!("-D{var}={launcher}"));
+    }
+    configure.args(args);
     configure.args(o.cmake_args);
     run_step(&mut configure, "cmake (configure)")?;
 
@@ -82,30 +106,84 @@ pub fn run(o: &Options) -> Result<PathBuf, String> {
         .arg(o.jobs.max(1).to_string());
     // CMake applies a preset's environment only while configuring; tools
     // and custom commands that run during the build need it too.
-    if let Some(name) = o.preset {
-        for (key, value) in presets::environment_vars(&source, name)? {
-            match value {
-                Some(value) => build.env(key, value),
-                None => build.env_remove(key),
-            };
-        }
+    for (key, value) in &env {
+        match value {
+            Some(value) => build.env(key, value),
+            None => build.env_remove(key),
+        };
     }
-    run_step(&mut build, "cmake --build")?;
+    run_step(&mut build, "cmake --build").map_err(|e| {
+        // A build that runs its compilers in a container (`docker exec`)
+        // fails with "chdir to cwd ... no such file or directory" when the
+        // container can't see the build directory.
+        format!(
+            "{e} If the build runs its compilers in a container, it may not see {}: pass \
+             --out with a directory the container sees, like one next to your usual build \
+             directory.",
+            out.display()
+        )
+    })?;
     eprintln!("buildwhy: the build took {:.1} s", start.elapsed().as_secs_f64());
     Ok(out)
 }
 
-/// The `-D` options that make the build record its times and write
-/// compile_commands.json. They replace a launcher the preset sets (like
-/// ccache), which is what a first build should look like anyway.
-fn configure_args(exe: &str) -> Vec<String> {
-    let mut args = vec!["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_string()];
-    for lang in ["C", "CXX"] {
-        for kind in ["COMPILER", "LINKER"] {
-            args.push(format!("-DCMAKE_{lang}_{kind}_LAUNCHER={exe};record"));
+/// The cache variables `buildwhy record` goes into.
+const LAUNCHERS: [&str; 4] = [
+    "CMAKE_C_COMPILER_LAUNCHER",
+    "CMAKE_CXX_COMPILER_LAUNCHER",
+    "CMAKE_C_LINKER_LAUNCHER",
+    "CMAKE_CXX_LINKER_LAUNCHER",
+];
+
+/// The launcher the project's own build would use for `var`: from the
+/// preset's cacheVariables, else from the environment (the preset's, then
+/// the real one), which CMake also reads.
+fn launcher_in_use(
+    source: &Path,
+    preset: Option<&str>,
+    env: &[(String, Option<String>)],
+    var: &str,
+) -> Result<Option<String>, String> {
+    if let Some(name) = preset
+        && let Some(value) = presets::cache_variable(source, name, var)?
+    {
+        return Ok(Some(value).filter(|v| !v.is_empty()));
+    }
+    let value = match env.iter().find(|(key, _)| key == var) {
+        Some((_, value)) => value.clone(),
+        None => std::env::var(var).ok(),
+    };
+    Ok(value.filter(|v| !v.is_empty()))
+}
+
+/// `buildwhy record` followed by the launcher the build already has, so
+/// that a wrapper (one that runs the compiler in a container, say) still
+/// runs. A `buildwhy record` already in front is dropped, or every step
+/// would be logged twice, and so is a compiler cache: a first build
+/// compiles everything.
+fn chain(exe: &str, theirs: Option<&str>) -> String {
+    let mine = format!("{exe};record");
+    let mut rest: Vec<&str> = theirs.map(|t| t.split(';').collect()).unwrap_or_default();
+    loop {
+        let name = |i: usize| {
+            rest.get(i)
+                .and_then(|p| Path::new(p).file_stem())
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+        };
+        if name(0) == "buildwhy" && rest.get(1) == Some(&"record") {
+            rest.drain(..2);
+        } else if matches!(name(0).as_str(), "ccache" | "sccache" | "buildcache") {
+            rest.remove(0);
+        } else {
+            break;
         }
     }
-    args
+    if rest.is_empty() {
+        mine
+    } else {
+        format!("{mine};{}", rest.join(";"))
+    }
 }
 
 fn run_step(cmd: &mut Command, name: &str) -> Result<(), String> {
@@ -120,8 +198,16 @@ fn run_step(cmd: &mut Command, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `~/.cache/buildwhy/<source dir name>` (or the platform's equivalent).
-fn default_dir(source: &Path) -> Result<PathBuf, String> {
+/// Next to the preset's build directory (`<binaryDir>-buildwhy`), or
+/// `~/.cache/buildwhy/<source dir name>` (or the platform's equivalent)
+/// without a preset or when the preset has no binaryDir.
+fn default_dir(source: &Path, preset: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(name) = preset
+        && let Ok(theirs) = presets::binary_dir(source, name)
+        && let (Some(parent), Some(dir_name)) = (theirs.parent(), theirs.file_name())
+    {
+        return Ok(parent.join(format!("{}-buildwhy", dir_name.to_string_lossy())));
+    }
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -172,11 +258,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launcher_options() {
-        let args = configure_args("/opt/bin/buildwhy");
-        assert_eq!(args.len(), 5);
-        assert!(args.contains(&"-DCMAKE_CXX_COMPILER_LAUNCHER=/opt/bin/buildwhy;record".to_string()));
-        assert!(args.contains(&"-DCMAKE_C_LINKER_LAUNCHER=/opt/bin/buildwhy;record".to_string()));
+    fn keeps_wrappers_and_drops_compiler_caches() {
+        let exe = "/opt/bin/buildwhy";
+        assert_eq!(chain(exe, None), "/opt/bin/buildwhy;record");
+        assert_eq!(
+            chain(exe, Some("/src/tools/in-docker.sh;--quiet")),
+            "/opt/bin/buildwhy;record;/src/tools/in-docker.sh;--quiet"
+        );
+        assert_eq!(chain(exe, Some("/usr/bin/ccache")), "/opt/bin/buildwhy;record");
+        assert_eq!(chain(exe, Some("sccache.exe")), "/opt/bin/buildwhy;record");
+        // Already set up for buildwhy: not logged twice.
+        assert_eq!(
+            chain(exe, Some("buildwhy;record;ccache")),
+            "/opt/bin/buildwhy;record"
+        );
+        assert_eq!(
+            chain(exe, Some("/usr/bin/buildwhy;record;wrap.sh")),
+            "/opt/bin/buildwhy;record;wrap.sh"
+        );
+    }
+
+    #[test]
+    fn launcher_from_preset_then_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("CMakePresets.json"),
+            r#"{"version": 3, "configurePresets": [{"name": "dev",
+                "binaryDir": "${sourceDir}/build/dev",
+                "cacheVariables": {"CMAKE_CXX_COMPILER_LAUNCHER": "wrap"}}]}"#,
+        )
+        .unwrap();
+        let env = vec![("CMAKE_C_COMPILER_LAUNCHER".to_string(), Some("cwrap".to_string()))];
+        let get = |var| launcher_in_use(tmp.path(), Some("dev"), &env, var).unwrap();
+        assert_eq!(get("CMAKE_CXX_COMPILER_LAUNCHER").as_deref(), Some("wrap"));
+        assert_eq!(get("CMAKE_C_COMPILER_LAUNCHER").as_deref(), Some("cwrap"));
+
+        let source = std::fs::canonicalize(tmp.path()).unwrap();
+        assert_eq!(
+            default_dir(&source, Some("dev")).unwrap(),
+            source.join("build/dev-buildwhy")
+        );
     }
 
     #[test]
