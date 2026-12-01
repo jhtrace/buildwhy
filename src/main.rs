@@ -344,6 +344,15 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
         eprintln!("buildwhy: the build failed; reporting on the steps that finished");
     }
     let build = open_build(&dir).map_err(failed)?;
+    // Saved reports and the page say so too, not only the terminal.
+    let mark_failed = |report: &mut Result<FullReport, String>| {
+        if let (Ok(report), Some(e)) = (report.as_mut(), &measured.build_error) {
+            report.notes.insert(
+                0,
+                format!("The build failed, so this covers only the steps that finished: {e}"),
+            );
+        }
+    };
     let include_args = IncludesArgs {
         jobs: Some(jobs),
         timed_files: 8,
@@ -363,6 +372,7 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
             ..ReportArgs::default()
         };
         let mut reports = all_reports(&build, opts, &report);
+        mark_failed(&mut reports.full);
         reports.includes = includes();
         reports.duplicates = duplicates();
         print_measured(
@@ -381,7 +391,8 @@ fn measure_build(opts: &Options, args: &MeasureArgs) -> Result<(), String> {
         // stdout holds only the report.
         eprintln!("buildwhy: wrote {}", render::clean(&page.display().to_string()));
     } else {
-        let report = full(&build, opts, &args.full);
+        let mut report = full(&build, opts, &args.full);
+        mark_failed(&mut report);
         let (includes, duplicates) = (includes(), duplicates());
         print_measured(opts.format, &report, includes.as_ref(), duplicates.as_ref());
         report.map_err(failed)?;

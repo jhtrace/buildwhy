@@ -857,5 +857,8 @@ fn measure_reports_what_was_built_when_the_build_fails() {
     // `good` was still built and timed, and the page was written.
     let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
     assert_eq!(report["steps"], 2, "{report:#}");
-    assert!(out.join("buildwhy-report.html").is_file());
+    let note = report["notes"][0].as_str().unwrap();
+    assert!(note.starts_with("The build failed"), "{note}");
+    let page = fs::read_to_string(out.join("buildwhy-report.html")).unwrap();
+    assert!(page.contains("The build failed"));
 }
