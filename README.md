@@ -293,6 +293,49 @@ fixes are to forward-declare classes that a header only uses by pointer or
 reference, and to move includes that only the implementation needs into the
 .cpp files.
 
+#### How much sooner the build ends
+
+Parse time is CPU time. With several jobs, what matters is whether the build
+has to wait for those files. Taking 4 s off a file that runs next to a slower
+one saves nothing; taking 1 s off the file the rest of the build waits for
+saves the whole second. So when the build directory has the log of a full
+build (always the case with `measure --includes`), buildwhy replays that
+build for each candidate line, with the same number of jobs and the order
+make or Ninja would use, and the line's parse time taken off every file it
+is in. The table gets a "Build ends sooner" column and is sorted by it. On
+fmt (4 jobs, Make):
+
+```console
+  Where                         Include                    Files     Code  Parse time  Build ends sooner
+  ----------------------------  -------------------------  -----  -------  ----------  -----------------
+  18 source files               #include "gtest-extra.h"     18  27.8 MB      10.4 s              3.2 s
+  13 source files               #include "gtest/gtest.h"      13  22.7 MB       8.4 s              2.6 s
+  test/gtest-extra.h:16         #include "gmock/gmock.h"      14  17.9 MB       6.7 s              2.2 s
+  include/fmt/os.h:11           #include "format.h"           21  19.0 MB       7.1 s              1.8 s
+  2 source files                #include "fmt/std.h"           2   3.2 MB       1.2 s             956 ms
+  9 source files                #include "fmt/os.h"            9   9.4 MB       3.5 s             913 ms
+```
+
+`fmt/std.h` brings in a third of the code `fmt/os.h` does, but it is in the
+files the build waits for, so fixing it pays about as much.
+
+How close is it? We checked on that fmt build by adding include lines and
+timing real clean builds (three runs each, 36.4 s without changes):
+
+| Added | Real build | Predicted |
+| --- | --- | --- |
+| a 16 MB header in `test/gtest-extra.h` (18 files) | 1.3 s slower | 1.8 s |
+| 12 MB of generated code in `format-test.cc` (on the critical path) | 10.7 s slower | 4.7 s |
+| the same in `assert-test.cc` | 6.4 s slower | 4.4 s |
+
+Given the real time each file took, the replay alone came within 10 to 35%
+(it tends to be a little high). Most of the error is in turning code size
+into time: the generated code took four times longer than the average the
+tool measured, because a file's own code can be much slower or faster to
+compile than the headers it was timed on. Read the column as a ranking and a
+rough size, not a promise. Savings of different lines don't add up, since
+after one fix other files may become the ones the build waits for.
+
 It works with GCC and clang and needs `compile_commands.json`
 (`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, which doesn't change what gets built),
 or run it as part of a measured build: `buildwhy measure --preset dev

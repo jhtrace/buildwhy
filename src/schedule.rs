@@ -172,6 +172,61 @@ pub fn simulate(
     graph.run(jobs.max(1))
 }
 
+/// A finished build, ready to be replayed with some compile steps made
+/// faster. Answers "how much sooner would the build end if these files
+/// compiled this much faster?" with the build's own job count and order.
+pub struct Replay {
+    tasks: Vec<Task>,
+    targets: Targets,
+    order: Order,
+    jobs: usize,
+    /// The replay with nothing changed.
+    base_ms: u64,
+}
+
+impl Replay {
+    pub fn new(tasks: Vec<Task>, targets: Targets, order: Order, jobs: usize) -> Replay {
+        let base_ms = simulate(&tasks, &targets, order, jobs, &BTreeMap::new());
+        Replay {
+            tasks,
+            targets,
+            order,
+            jobs,
+            base_ms,
+        }
+    }
+
+    pub fn jobs(&self) -> usize {
+        self.jobs
+    }
+
+    pub fn order(&self) -> Order {
+        self.order
+    }
+
+    /// Whether the build has a step for this output.
+    pub fn has(&self, output: &str) -> bool {
+        self.tasks.iter().any(|t| t.output == output)
+    }
+
+    /// Wall time saved if each output in `faster` took that many ms less.
+    pub fn saving(&self, faster: &HashMap<String, u64>) -> u64 {
+        let tasks: Vec<Task> = self
+            .tasks
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                if let Some(ms) = faster.get(&t.output) {
+                    t.ms = t.ms.saturating_sub(*ms).max(1);
+                }
+                t
+            })
+            .collect();
+        let then = simulate(&tasks, &self.targets, self.order, self.jobs, &BTreeMap::new());
+        self.base_ms.saturating_sub(then)
+    }
+}
+
 /// Tasks as a graph. Every target also gets a zero-length "start" and
 /// "done" node so that dependencies between targets stay cheap to express.
 struct Graph {
@@ -370,5 +425,22 @@ mod tests {
         // A precompiled header for core that takes 250 ms.
         let pch = BTreeMap::from([("core".to_string(), 250)]);
         assert_eq!(simulate(&tasks, &targets, Order::Make, 8, &pch), 2550);
+    }
+
+    #[test]
+    fn replay_with_faster_files() {
+        let (tasks, targets) = example();
+        let replay = Replay::new(tasks, targets, Order::Make, 8);
+        // c.o is on the critical path: 300 ms less there ends the build
+        // 100 ms sooner, because b.o (300 ms) then takes longest.
+        let faster = HashMap::from([("core.dir/c.o".to_string(), 300)]);
+        assert_eq!(replay.saving(&faster), 100);
+        // b.o runs next to the slower c.o, so making it faster saves nothing.
+        let faster = HashMap::from([("core.dir/b.o".to_string(), 200)]);
+        assert_eq!(replay.saving(&faster), 0);
+        // base's object holds everything up.
+        let faster = HashMap::from([("base.dir/a.o".to_string(), 600)]);
+        assert_eq!(replay.saving(&faster), 600);
+        assert!(replay.has("libcore.a") && !replay.has("nope.o"));
     }
 }

@@ -19,6 +19,12 @@
 //! The amount of code is turned into time by compiling a few files with
 //! `-fsyntax-only` (parsing only, no code generation) and timing them.
 //!
+//! With the log of a full build, each line is also priced in wall time:
+//! the build is replayed (see `schedule`) with that line's parse time taken
+//! off every file it is in. A line in files that hold up the build saves
+//! more than one spread over files that run next to slower ones, so the
+//! rows are ranked by that.
+//!
 //! Nothing is written to the build directory. Commands run directly, never
 //! through a shell.
 
@@ -35,7 +41,8 @@ use serde::Serialize;
 use crate::compdb::Compile;
 use crate::paths::{self, PathCtx};
 use crate::probe::base_args;
-use crate::render::{Block, code, fmt_ms_f64, plural, table};
+use crate::render::{Block, code, fmt_ms, fmt_ms_f64, plural, table};
+use crate::schedule::{Order, Replay};
 
 pub struct Options {
     /// Files preprocessed at once.
@@ -65,6 +72,12 @@ pub struct IncludeLine {
     pub bytes: u64,
     /// Estimated time to parse that code.
     pub ms: Option<f64>,
+    /// How much sooner a full build would end without that code, from
+    /// replaying the build log.
+    pub wall_saving_ms: Option<u64>,
+    /// Bytes per file it brought in: (index into the compile list, bytes).
+    #[serde(skip)]
+    by_file: Vec<(usize, u64)>,
 }
 
 /// One header, over the whole build, wherever it was included from.
@@ -92,6 +105,10 @@ pub struct IncludeReport {
     pub ms_per_mb: Option<f64>,
     /// Files the parse speed was measured on.
     pub timed_files: usize,
+    /// Jobs and order the build was replayed with to price the lines in
+    /// wall time. None if there was no full build to replay.
+    pub replay_jobs: Option<usize>,
+    pub replay_order: Option<Order>,
     pub lines: Vec<IncludeLine>,
     pub headers: Vec<HeaderLoad>,
     pub notes: Vec<String>,
@@ -122,8 +139,7 @@ struct Totals {
     files: usize,
     total_bytes: u64,
     source_bytes: u64,
-    /// (file, line, header) -> (files, bytes)
-    lines: HashMap<(PathBuf, u32, PathBuf), (usize, u64)>,
+    lines: HashMap<(PathBuf, u32, PathBuf), LineTotal>,
     /// header -> (files, bytes)
     headers: HashMap<PathBuf, (usize, u64)>,
     /// Index into the compile list, and the file's total bytes.
@@ -131,7 +147,24 @@ struct Totals {
     errors: Vec<String>,
 }
 
-pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options) -> IncludeReport {
+/// One include line over the whole build.
+#[derive(Default)]
+struct LineTotal {
+    files: usize,
+    bytes: u64,
+    /// (index into the compile list, bytes)
+    by_file: Vec<(usize, u64)>,
+}
+
+/// With a replay, this many times `top` lines are priced in wall time, and
+/// the best of them shown. The ones with the most code are tried, at most
+/// `MAX_REPLAYS` unless more rows were asked for.
+const CANDIDATES: usize = 5;
+const MAX_REPLAYS: usize = 200;
+
+/// `replay` is the last full build, to price lines in wall time. Without
+/// it the lines are ranked by the amount of code they bring in.
+pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options, replay: Option<&Replay>) -> IncludeReport {
     let totals = Mutex::new(Totals::default());
     let next = AtomicUsize::new(0);
     let jobs = options.jobs.clamp(1, compiles.len().max(1));
@@ -196,21 +229,25 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options) -> IncludeRep
     // Each row with the file and line its text is read from, once the
     // top rows are known.
     let mut lines: Vec<(IncludeLine, PathBuf, u32)> = Vec::new();
-    // Header -> (source files, bytes, one of the lines)
-    let mut from_sources: HashMap<PathBuf, (usize, u64, PathBuf, u32)> = HashMap::new();
-    for ((file, line, header), (files, bytes)) in totals.lines {
+    // Header -> the lines in source files that include it, summed up, and
+    // one of those lines.
+    let mut from_sources: HashMap<PathBuf, (LineTotal, PathBuf, u32)> = HashMap::new();
+    for ((file, line, header), total) in totals.lines {
         let name = file.to_string_lossy();
         if !ctx.is_project(&name) {
             continue;
         }
         direct.insert(header.clone());
-        if bytes == 0 {
+        if total.bytes == 0 {
             continue;
         }
         if paths::is_source_file(&name) {
-            let entry = from_sources.entry(header).or_insert((0, 0, file.clone(), line));
-            entry.0 += files;
-            entry.1 += bytes;
+            let entry = from_sources
+                .entry(header)
+                .or_insert_with(|| (LineTotal::default(), file.clone(), line));
+            entry.0.files += total.files;
+            entry.0.bytes += total.bytes;
+            entry.0.by_file.extend(total.by_file);
             continue;
         }
         let row = IncludeLine {
@@ -218,21 +255,25 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options) -> IncludeRep
             file: Some(ctx.display(&name)),
             line: Some(line),
             header: short_header(&header, ctx),
-            files,
-            bytes,
-            ms: ms(bytes),
+            files: total.files,
+            bytes: total.bytes,
+            ms: ms(total.bytes),
+            wall_saving_ms: None,
+            by_file: total.by_file,
         };
         lines.push((row, file, line));
     }
-    for (header, (files, bytes, file, line)) in from_sources {
+    for (header, (total, file, line)) in from_sources {
         let row = IncludeLine {
             text: String::new(),
             file: None,
             line: None,
             header: short_header(&header, ctx),
-            files,
-            bytes,
-            ms: ms(bytes),
+            files: total.files,
+            bytes: total.bytes,
+            ms: ms(total.bytes),
+            wall_saving_ms: None,
+            by_file: total.by_file,
         };
         lines.push((row, file, line));
     }
@@ -243,6 +284,38 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options) -> IncludeRep
             .then(a.line.cmp(&b.line))
             .then(a.header.cmp(&b.header))
     });
+
+    let replay = match (replay, ms_per_byte) {
+        (Some(replay), Some(rate)) => match full_build_note(compiles, replay) {
+            None => Some((replay, rate)),
+            Some(note) => {
+                report.notes.push(note);
+                None
+            }
+        },
+        _ => None,
+    };
+    if let Some((replay, rate)) = replay {
+        lines.truncate(
+            options
+                .top
+                .saturating_mul(CANDIDATES)
+                .min(MAX_REPLAYS)
+                .max(options.top),
+        );
+        eprintln!(
+            "buildwhy: replaying the build for {}...",
+            plural(lines.len(), "include line", "include lines")
+        );
+        for (row, _, _) in &mut lines {
+            row.wall_saving_ms = Some(wall_saving(&row.by_file, compiles, replay, rate));
+        }
+        // Most wall time first; the amount of code breaks ties (the sort
+        // is stable).
+        lines.sort_by_key(|(row, _, _)| std::cmp::Reverse(row.wall_saving_ms));
+        report.replay_jobs = Some(replay.jobs());
+        report.replay_order = Some(replay.order());
+    }
     lines.truncate(options.top);
     for (mut row, file, line) in lines {
         row.text = line_text(&file, line).unwrap_or_default();
@@ -273,6 +346,32 @@ pub fn run(compiles: &[Compile], ctx: &PathCtx, options: &Options) -> IncludeRep
     report
 }
 
+/// Why a replay can't price the lines, if it can't: the log has to hold a
+/// full build of the same files.
+fn full_build_note(compiles: &[Compile], replay: &Replay) -> Option<String> {
+    let in_log = compiles.iter().filter(|c| replay.has(&c.output)).count();
+    if in_log * 10 >= compiles.len() * 9 {
+        return None;
+    }
+    Some(format!(
+        "The last build in the log compiled {in_log} of the {} files, so it isn't a full build and \
+         there are no wall times. Build from an empty build directory first, or use `buildwhy \
+         measure --includes`.",
+        compiles.len()
+    ))
+}
+
+/// Wall time saved if the files didn't have to parse this much code.
+fn wall_saving(by_file: &[(usize, u64)], compiles: &[Compile], replay: &Replay, ms_per_byte: f64) -> u64 {
+    let mut faster: HashMap<String, u64> = HashMap::new();
+    for &(index, bytes) in by_file {
+        if let Some(c) = compiles.get(index) {
+            *faster.entry(c.output.clone()).or_default() += (bytes as f64 * ms_per_byte).round() as u64;
+        }
+    }
+    replay.saving(&faster)
+}
+
 impl Totals {
     fn add(&mut self, index: usize, scan: Scan) {
         self.files += 1;
@@ -292,9 +391,10 @@ impl Totals {
             let key = (inc.parent, inc.line, inc.header);
             let line = self.lines.entry(key.clone()).or_default();
             if lines_seen.insert(key) {
-                line.0 += 1;
+                line.files += 1;
             }
-            line.1 += inc.bytes;
+            line.bytes += inc.bytes;
+            line.by_file.push((index, inc.bytes));
         }
     }
 }
@@ -590,11 +690,26 @@ pub fn to_blocks(r: &IncludeReport) -> Vec<Block> {
     blocks.push(Block::Para(intro));
 
     if !r.lines.is_empty() {
-        blocks.push(Block::Para(
-            "Include lines in the project that bring in the most code. A header costs nothing \
-             the second time a file includes it, so the cost is counted where it comes in first:"
+        let intro = match (r.replay_jobs, r.replay_order) {
+            (Some(jobs), Some(order)) => format!(
+                "Include lines in the project that hold up a full build the most. \"Build ends \
+                 sooner\" replays the last build ({}, ordered the way {} orders it) with that \
+                 line's parse time taken off every file it is in. A line in files that everything \
+                 else waits for saves more than one in files that run next to slower ones. A \
+                 header costs nothing the second time a file includes it, so the cost is counted \
+                 where it comes in first:",
+                plural(jobs, "job", "jobs"),
+                match order {
+                    Order::Make => "make",
+                    Order::Ninja => "Ninja",
+                }
+            ),
+            _ => "Include lines in the project that bring in the most code. A header costs nothing \
+                  the second time a file includes it, so the cost is counted where it comes in first:"
                 .into(),
-        ));
+        };
+        blocks.push(Block::Para(intro));
+        let priced = r.replay_jobs.is_some();
         let rows = r
             .lines
             .iter()
@@ -608,20 +723,39 @@ pub fn to_blocks(r: &IncludeReport) -> Vec<Block> {
                     (Some(file), Some(line)) => code(&format!("{file}:{line}")),
                     _ => plural(l.files, "source file", "source files"),
                 };
-                vec![
+                let mut row = vec![
                     place,
                     code(&include),
                     l.files.to_string(),
                     fmt_bytes(l.bytes),
                     l.ms.map_or("-".into(), fmt_ms_f64),
-                ]
+                ];
+                if priced {
+                    row.push(l.wall_saving_ms.map_or("-".into(), fmt_ms));
+                }
+                row
             })
             .collect();
-        blocks.push(table(
-            &["Where", "Include", "Files", "Code", "Parse time"],
-            &[2, 3, 4],
-            rows,
-        ));
+        if priced {
+            blocks.push(table(
+                &[
+                    "Where",
+                    "Include",
+                    "Files",
+                    "Code",
+                    "Parse time",
+                    "Build ends sooner",
+                ],
+                &[2, 3, 4, 5],
+                rows,
+            ));
+        } else {
+            blocks.push(table(
+                &["Where", "Include", "Files", "Code", "Parse time"],
+                &[2, 3, 4],
+                rows,
+            ));
+        }
     }
     if !r.headers.is_empty() {
         blocks.push(Block::Para(
@@ -654,7 +788,8 @@ pub fn to_blocks(r: &IncludeReport) -> Vec<Block> {
         "Move includes that only the implementation needs from headers into the .cpp files.".into(),
         "Removing a line only helps if nothing later in the same files includes that header too. \
          The times are estimates from the amount of code; template-heavy code parses slower \
-         than the average."
+         than the average. Wall times of different lines don't add up: once one is fixed, \
+         other files may become the ones the build waits for."
             .into(),
     ]));
     blocks.extend(r.notes.iter().map(|n| Block::Para(n.clone())));
@@ -787,8 +922,49 @@ mod tests {
             },
         );
         let key = (PathBuf::from("/p/m.cpp"), 1, PathBuf::from("/p/x.def"));
-        assert_eq!(totals.lines[&key], (1, 20));
+        let line = &totals.lines[&key];
+        assert_eq!((line.files, line.bytes), (1, 20));
+        assert_eq!(line.by_file, [(0, 10), (0, 10)]);
         assert_eq!(totals.headers[Path::new("/p/x.def")], (1, 20));
+    }
+
+    #[test]
+    fn wall_saving_depends_on_what_the_build_waits_for() {
+        use crate::paths::StepKind;
+        use crate::schedule::Task;
+        use crate::targets::Targets;
+        let compile = |output: &str| Compile {
+            dir: "/b".into(),
+            file: "/p/x.cpp".into(),
+            output: output.into(),
+            args: vec!["c++".into()],
+        };
+        let compiles = vec![compile("t.dir/slow.o"), compile("t.dir/fast.o")];
+        let task = |output: &str, kind, start_ms, ms| Task {
+            output: String::from(output),
+            target: "t".into(),
+            kind,
+            start_ms,
+            ms,
+        };
+        // Two jobs: the link waits for slow.o, fast.o runs next to it.
+        let tasks = vec![
+            task("t.dir/slow.o", StepKind::Compile, 0, 3000),
+            task("t.dir/fast.o", StepKind::Compile, 0, 1000),
+            task("t", StepKind::Link, 3000, 500),
+        ];
+        let replay = Replay::new(tasks, Targets::default(), Order::Make, 2);
+        assert!(full_build_note(&compiles, &replay).is_none());
+        // 1 ms per byte. The same code saves wall time only in slow.o.
+        assert_eq!(wall_saving(&[(0, 800)], &compiles, &replay, 1.0), 800);
+        assert_eq!(wall_saving(&[(1, 800)], &compiles, &replay, 1.0), 0);
+        // In both, slow.o is what's left to wait for.
+        assert_eq!(wall_saving(&[(0, 800), (1, 800)], &compiles, &replay, 1.0), 800);
+        // Twice in the same file adds up.
+        assert_eq!(wall_saving(&[(0, 400), (0, 400)], &compiles, &replay, 1.0), 800);
+
+        let partial = vec![compile("t.dir/slow.o"), compile("other.dir/a.o")];
+        assert!(full_build_note(&partial, &replay).is_some());
     }
 
     #[test]
