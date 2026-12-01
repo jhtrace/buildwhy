@@ -16,7 +16,7 @@ use crate::build_log::{BuildLog, Step};
 use crate::paths::StepKind;
 use crate::probe::{ProbeReport, TargetProbe, UNITY_BATCH};
 use crate::render::{Block, fmt_ms, fmt_ms_f64, plural, table};
-use crate::schedule::{self, CriticalPath, Order, Task};
+use crate::schedule::{self, CriticalPath, Order, Replay, Task};
 use crate::settings::{CompilerKind, Settings};
 use crate::targets::Targets;
 use crate::timing;
@@ -77,16 +77,7 @@ pub fn analyze(input: Input) -> FullReport {
     let (steps, _) = timing::last_build(input.log);
     let empty = Targets::default();
     let targets = input.targets.unwrap_or(&empty);
-    let tasks: Vec<Task> = steps
-        .iter()
-        .map(|s| Task {
-            output: s.outputs[0].clone(),
-            target: targets.target_of(&s.outputs[0]),
-            kind: crate::paths::step_kind(&s.outputs[0]),
-            start_ms: s.start_ms,
-            ms: s.duration_ms(),
-        })
-        .collect();
+    let tasks = to_tasks(&steps, targets);
 
     let start = steps.iter().map(|s| s.start_ms).min().unwrap_or(0);
     let wall_ms = steps
@@ -97,7 +88,7 @@ pub fn analyze(input: Input) -> FullReport {
         .saturating_sub(start);
     let cpu_ms: u64 = steps.iter().map(Step::duration_ms).sum();
     let running = running_profile(&steps);
-    let jobs = running.iter().map(|r| r.steps).max().unwrap_or(0);
+    let jobs = most_at_once(&running);
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
 
     let mut report = FullReport {
@@ -154,6 +145,31 @@ pub fn analyze(input: Input) -> FullReport {
         .advice
         .sort_by_key(|a| std::cmp::Reverse((a.saving_ms.is_some(), a.cost_ms)));
     report
+}
+
+/// The last build in the log as a replay, with as many jobs as it ran.
+pub fn replay(log: &BuildLog, targets: Targets, order: Order) -> Replay {
+    let (steps, _) = timing::last_build(log);
+    let tasks = to_tasks(&steps, &targets);
+    let jobs = most_at_once(&running_profile(&steps));
+    Replay::new(tasks, targets, order, jobs)
+}
+
+fn to_tasks(steps: &[Step], targets: &Targets) -> Vec<Task> {
+    steps
+        .iter()
+        .map(|s| Task {
+            output: s.outputs[0].clone(),
+            target: targets.target_of(&s.outputs[0]),
+            kind: crate::paths::step_kind(&s.outputs[0]),
+            start_ms: s.start_ms,
+            ms: s.duration_ms(),
+        })
+        .collect()
+}
+
+fn most_at_once(running: &[Running]) -> usize {
+    running.iter().map(|r| r.steps).max().unwrap_or(0)
 }
 
 /// Wall time per number of steps running at once.

@@ -15,6 +15,7 @@ use buildwhy::paths::PathCtx;
 use buildwhy::rebuild::{self, RebuildReport};
 use buildwhy::render::{self, Block, Format};
 use buildwhy::schedule::Order;
+use buildwhy::targets::Targets;
 use buildwhy::timing::{self, TimeReport};
 use buildwhy::{
     advice, compdb, deps, explain, files, html, includes, make, measure, ninja, ninja_log, presets, probe,
@@ -422,13 +423,7 @@ fn time(build: &Build, opts: &Options) -> Result<TimeReport, String> {
 fn full(build: &Build, opts: &Options, args: &FullArgs) -> Result<FullReport, String> {
     time(build, opts)?;
     let log = build.log.as_ref().ok_or("no build log")?;
-    let (order, targets) = match build.generator {
-        Generator::Make => (Order::Make, make::targets(&build.dir)),
-        Generator::Ninja => (
-            Order::Ninja,
-            targets::read_build_ninja(&build.dir.join("build.ninja")),
-        ),
-    };
+    let (order, targets) = read_targets(build);
     let compiles = compdb::read(&build.dir)?;
     let settings = settings::read(&build.dir, compiles.as_deref());
     let deps: HashMap<String, HashSet<PathBuf>> = read_deps(build, opts)
@@ -478,6 +473,16 @@ fn full(build: &Build, opts: &Options, args: &FullArgs) -> Result<FullReport, St
     }))
 }
 
+fn read_targets(build: &Build) -> (Order, Result<Targets, String>) {
+    match build.generator {
+        Generator::Make => (Order::Make, make::targets(&build.dir)),
+        Generator::Ninja => (
+            Order::Ninja,
+            targets::read_build_ninja(&build.dir.join("build.ninja")),
+        ),
+    }
+}
+
 fn include_costs(
     build: &Build,
     opts: &Options,
@@ -502,7 +507,12 @@ fn include_costs(
         top: opts.top,
         samples: args.timed_files,
     };
-    Ok(includes::run(&compiles, &build.paths, &options))
+    // With a build log, the lines are also priced in wall time.
+    let replay = build.log.as_ref().and_then(|log| {
+        let (order, targets) = read_targets(build);
+        targets.ok().map(|t| fullbuild::replay(log, t, order))
+    });
+    Ok(includes::run(&compiles, &build.paths, &options, replay.as_ref()))
 }
 
 fn read_deps(build: &Build, opts: &Options) -> Result<Vec<DepsEntry>, String> {
