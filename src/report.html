@@ -185,6 +185,12 @@ ul.notes { margin: 0; padding-left: 20px; color: var(--muted); }
     <div id="full"></div>
   </section>
 
+  <section class="panel" id="includes-panel" hidden>
+    <h2>Include lines that cost the most</h2>
+    <p class="muted" id="includes-summary"></p>
+    <div id="includes"></div>
+  </section>
+
   <section class="panel">
     <h2>Dependency graph</h2>
     <div class="controls">
@@ -459,6 +465,52 @@ function fullBuild() {
       el("ul", {}, ...advice.fixes.map(fix => el("li", {}, richText(fix))))));
   }
   box.append(list);
+}
+
+// --------------------------------------------------------------- includes
+
+function includeSection() {
+  const r = data.includes;
+  if (!r) return;
+  document.getElementById("includes-panel").hidden = false;
+  const box = document.getElementById("includes");
+  if (r.error || !r.lines.length) {
+    box.append(el("p", { class: "muted" }, r.error || "No include lines found."));
+    return;
+  }
+  const headerShare = 100 * (r.total_bytes - r.source_bytes) / Math.max(r.total_bytes, 1);
+  let text = "The compiler reads " + fmtBytes(r.total_bytes) + " of code over " + files(r.files) +
+    ", " + headerShare.toFixed(0) + "% of it from headers.";
+  if (r.ms_per_mb != null) {
+    text += " At the parse speed measured here that is about " +
+      fmtMs(r.ms_per_mb * r.total_bytes / 1e6) + " of CPU time.";
+  }
+  text += " The cost of a header is counted on the line that includes it first in each file.";
+  document.getElementById("includes-summary").textContent = text;
+
+  const value = line => line.ms != null ? line.ms : line.bytes;
+  const max = Math.max(...r.lines.map(value), 1);
+  const grid = el("div", { class: "bars" });
+  for (const line of r.lines) {
+    const place = line.file != null
+      ? el("code", {}, ...breakablePath(line.file + ":" + line.line))
+      : el("span", { class: "muted" }, plural(line.files, "source file"));
+    grid.append(
+      el("div", {}, place, " ", el("code", {}, line.text || line.header)),
+      el("div", { class: "bar", style: "width: " + (value(line) / max) * 100 + "%; background: var(--header)" }),
+      el("div", { class: "value" },
+        (line.ms != null ? fmtMs(line.ms) + ", " : "") + fmtBytes(line.bytes) + " in " + files(line.files))
+    );
+  }
+  box.append(grid);
+  for (const note of r.notes) box.append(el("p", { class: "muted" }, richText(note)));
+}
+
+function fmtBytes(bytes) {
+  if (bytes < 1e3) return bytes + " B";
+  if (bytes < 1e6) return (bytes / 1e3).toFixed(0) + " KB";
+  if (bytes < 1e9) return (bytes / 1e6).toFixed(1) + " MB";
+  return (bytes / 1e9).toFixed(1) + " GB";
 }
 
 // ------------------------------------------------------------ header bars
@@ -1200,6 +1252,7 @@ summary();
 timesNotice();
 adviceList();
 fullBuild();
+includeSection();
 graph();
 rebuildList();
 timeline();
