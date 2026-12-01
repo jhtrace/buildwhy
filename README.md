@@ -1,17 +1,77 @@
-# buildwhy
+<p align="center">
+  <img src="docs/images/banner.png" alt="buildwhy: why is the first build of your CMake project slow, and what should you change first?" width="100%">
+</p>
 
-Find out what makes a CMake build slow, and what to change first.
+<p align="center">
+  <a href="https://github.com/jhtrace/buildwhy/releases/latest"><img src="https://img.shields.io/github/v/release/jhtrace/buildwhy?color=f5a742" alt="Latest release"></a>
+  <a href="https://github.com/jhtrace/buildwhy/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/jhtrace/buildwhy/ci.yml?branch=main&label=CI" alt="CI status"></a>
+  <img src="https://img.shields.io/badge/Linux%20%7C%20macOS%20%7C%20Windows-binaries-4fd8ef" alt="Binaries for Linux, macOS and Windows">
+  <img src="https://img.shields.io/badge/CMake-Ninja%20%7C%20Make-ad9bff" alt="CMake with Ninja or Make">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
 
-buildwhy reads the build directory of a C or C++ project built with Ninja or
-Make. It can also time a clean build for you in a separate directory. Then it
-points at the targets, files and `#include` lines that cost the most, and
-says how much each fix would save. It doesn't touch your CMakeLists.txt,
-presets or build settings.
+buildwhy is a command line tool for C and C++ projects built with CMake. It
+times a clean build in a separate directory, then tells you which targets,
+`#include` lines and templates the build spends its time on, and how much
+sooner the build would end if you fixed each one. Your CMakeLists.txt,
+presets and build settings stay as they are.
 
-![The dependency graph of fmt's build, turning, then flying to include/fmt/format.h](docs/images/graph.gif)
+```sh
+buildwhy measure --preset dev --includes --duplicates --html
+```
 
-*The dependency graph from `buildwhy html` for fmt's tests. Node size is
-compile time. Picking `format.h` shows the 22 targets that include it.*
+## At a glance
+
+A clean Debug build of [fmt](https://github.com/fmtlib/fmt) 11.1.4 with its
+tests (GCC 13.3, Unix Makefiles, 4 cores), measured with buildwhy 0.1.11:
+
+| | Measured |
+| --- | --- |
+| Clean build | 27.4 s wall time, 1 min 32 s of CPU time, 72 steps |
+| Parsing headers | 98% of the 120.5 MB the compiler reads comes from headers, about 32 s of CPU time |
+| Costliest include line | `#include "gtest-extra.h"` in 18 test files. Without it the build would end about 2.4 s sooner |
+| Code the linker throws away | 41% of the object code is extra copies of templates and inline functions. Without them the build would end about 5.5 s sooner |
+| Critical path | 11.5 s, even with unlimited cores (gtest, then test-main, then format-test) |
+| Time for the whole run | 2 min 40 s, including the build itself, the probe compiles, includes and duplicates |
+
+The "sooner" numbers come from replaying the real build log with the change
+applied, not from adding up CPU time. They are estimates; see
+[how close they get](#how-much-sooner-the-build-ends).
+
+<p align="center">
+  <img src="docs/images/graph.webp" alt="The dependency graph of fmt's build turning, then flying to include/fmt/format.h and listing the 22 targets that include it" width="100%">
+</p>
+
+*The dependency graph from `buildwhy html`: targets in cyan, object files in
+violet, headers in amber, sized by compile time. Picking `format.h` lights up
+the 22 targets that include it.*
+
+## What it tells you
+
+| Command | Question it answers |
+| --- | --- |
+| `buildwhy measure` | How long does a clean build take, and what bounds it? Builds from scratch in `~/.cache/buildwhy`, away from your build directory. |
+| `buildwhy includes` | Which `#include` lines make the compiler read the most code, how much sooner the build would end without each, and who added it (git blame, CODEOWNERS). |
+| `buildwhy duplicates` | Which templates and inline functions get compiled again in many files, only for the linker to drop the copies. |
+| `buildwhy full --probe` | Where the time goes inside the slowest files (parsing, templates, code generation, debug info) and what precompiled headers would save. |
+| `buildwhy why` | Why the next build is going to rebuild things, grouped by what changed. |
+| `buildwhy html` | All of the above as one offline HTML page with the 3D graph and a build timeline. |
+
+## Supported platforms
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Prebuilt binary | x86_64, aarch64 (static) | Apple silicon, Intel | x86_64 |
+| Tested in CI | yes | yes | no |
+| `why`, `time`, `headers`, `full`, `measure`, `html` | yes | yes | untested |
+| `includes` | yes | yes | untested |
+| `duplicates` | yes | no (needs ELF objects) | no |
+
+- Build systems: CMake with Ninja or Unix Makefiles, with or without
+  `CMakePresets.json`.
+- Compilers: GCC and clang. MSVC is not supported.
+- Ninja builds need `ninja` on the `PATH`; `duplicates` needs `nm`; the
+  blame columns need `git`.
 
 ## Quick start
 
@@ -26,21 +86,20 @@ mkdir -p ~/.local/bin && install -m 755 buildwhy-x86_64-unknown-linux-musl/build
 Then, from your project's source directory:
 
 ```sh
-buildwhy measure --preset dev --includes --html
+buildwhy measure --preset dev --includes --duplicates --html
 ```
 
-This builds the project from scratch in `~/.cache/buildwhy`, leaves your own
-build directory alone, and prints the report. Use the name of your configure
-preset, or leave out `--preset` for CMake's defaults.
+Use the name of your configure preset, or leave out `--preset` for CMake's
+defaults. The build goes to `~/.cache/buildwhy/measure-<project>`, and
+buildwhy prints the path at the end so you can delete it.
 
 ## An example: fmt
 
-Here is a clean build of [fmt](https://github.com/fmtlib/fmt) 11.1.4 with its
-tests: Debug, GCC 13.3, Unix Makefiles, on a 4-core machine.
+The run behind the numbers above:
 
 ```sh
-cd fmt
-buildwhy measure --probe --includes --html -- -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Debug
+git clone https://github.com/fmtlib/fmt && cd fmt && git checkout 11.1.4
+buildwhy measure --probe --includes --duplicates --html -- -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Debug
 ```
 
 The start of the report:
@@ -48,50 +107,57 @@ The start of the report:
 ```console
 What bounds a full build?
 -------------------------
-72 steps, 29.9 s wall time, 1m 42s CPU time. At most 4 steps at once (4 cores here), 3.4 on average.
+72 steps, 27.4 s wall time, 1m 32s CPU time. At most 4 steps at once (4 cores here), 3.4 on average.
 
-Critical path: with unlimited jobs the build would still take 13.5 s, for this chain of targets.
+Critical path: with unlimited jobs the build would still take 11.5 s, for this chain of targets.
 
   Target       Slowest compile    Link  Slowest file
   -----------  ---------------  ------  ----------------------------------------------------
-  gtest                  4.6 s    0 ms  test/gtest/CMakeFiles/gtest.dir/gmock-gtest-all.cc.o
-  test-main             897 ms    0 ms  test/CMakeFiles/test-main.dir/gtest-extra.cc.o
-  format-test            7.8 s  183 ms  test/CMakeFiles/format-test.dir/format-test.cc.o
+  gtest                  3.9 s    0 ms  test/gtest/CMakeFiles/gtest.dir/gmock-gtest-all.cc.o
+  test-main             790 ms    0 ms  test/CMakeFiles/test-main.dir/gtest-extra.cc.o
+  format-test            6.7 s  190 ms  test/CMakeFiles/format-test.dir/format-test.cc.o
 ```
 
-And further down, the `#include` lines that bring in the most code:
+The `#include` lines that hold up the build the most:
 
 ```console
-Over a full build the compiler reads 120.9 MB of code for 50 files. 97% of it comes from headers.
-Parsing takes about 334 ms per MB here (timed on 8 files), so that is about 40.4 s of CPU time
-before any code is generated.
+  Where                         Include                                           Files     Code  Parse time  Build ends sooner
+  ----------------------------  ------------------------------------------------  -----  -------  ----------  -----------------
+  18 source files               #include "gtest-extra.h"  // EXPECT_THROW_MSG        18  27.8 MB       7.4 s              2.4 s
+  13 source files               #include "gtest/gtest.h"                             13  22.7 MB       6.1 s              2.1 s
+  test/gtest-extra.h:16         #include "gmock/gmock.h"                             14  17.9 MB       4.8 s              1.7 s
+  include/fmt/os.h:11           #include "format.h"                                  21  19.0 MB       5.1 s              1.2 s
+  include/fmt/format.h:44       #  include <cmath>    // std::signbit                41  12.1 MB       3.2 s             951 ms
+```
 
-  Where                         Include                                Files     Code  Parse time
-  ----------------------------  -------------------------------------  -----  -------  ----------
-  18 source files               #include "gtest-extra.h"                  18  27.8 MB       9.3 s
-  13 source files               #include "gtest/gtest.h"                  13  22.7 MB       7.6 s
-  include/fmt/os.h:11           #include "format.h"                       21  19.0 MB       6.4 s
-  test/gtest-extra.h:16         #include "gmock/gmock.h"                  14  17.9 MB       6.0 s
-  include/fmt/format.h:44       #  include <cmath>    // std::signbit     41  12.1 MB       4.1 s
+And the code the linker throws away, by template:
+
+```console
+  Code                                   Kind               Instances  Most copies  Thrown away  CPU time  Build ends sooner
+  -------------------------------------  -----------------  ---------  -----------  -----------  --------  -----------------
+  fmt::v11::detail::do_write_float       function template         14           25       559 KB     2.7 s             635 ms
+  fmt::v11::detail::write_padded         function template        166           28       422 KB     2.0 s             461 ms
+  fmt::v11::detail::write_significand    function template         46           27       188 KB    907 ms             198 ms
+  fmt::v11::detail::format_float         function template          3           27       155 KB    747 ms             176 ms
 ```
 
 What that says about this build:
 
-- About 40% of the CPU time (40 of 102 s) goes into parsing headers.
-  Most of it comes from a handful of lines. The top two are in the tests:
-  `gtest-extra.h` brings in all of gmock and gtest.
-- `include/fmt/os.h` pulls in all of `format.h` on line 11, which costs 6.4 s
-  over 21 files.
+- The top three include lines are in the tests: `gtest-extra.h` brings in
+  all of gmock and gtest. In the library itself, `include/fmt/os.h` pulls in
+  all of `format.h` on line 11.
+- `do_write_float` is compiled again in up to 25 object files. An `extern
+  template` in the header and one explicit instantiation in a .cpp file
+  would leave one copy.
 - More cores won't help much past a point: even with unlimited jobs the
-  chain gtest, test-main, format-test takes 13.5 s.
-- With `--probe`, buildwhy compiled 8 files again on their own. Debug info
-  was 8 to 17% of the time for the four slowest, and the back end (code
-  generation) more than half of the total.
+  chain gtest, test-main, format-test takes 11.5 s.
 
-The same run with `--html` writes one HTML page with the graph above and
-these sections, among others:
+The same run with `--html` writes one page with the graph above and these
+sections, among others:
 
-![Include lines that cost the most, as a bar chart](docs/images/includes.png)
+![Include lines that cost the most, with how much sooner the build would end and who added each line](docs/images/includes.png)
+
+![Code the linker throws away, by template](docs/images/duplicates.png)
 
 ![Timeline of the build, one row per parallel job](docs/images/timeline.png)
 
