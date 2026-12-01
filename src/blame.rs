@@ -84,6 +84,9 @@ impl Repo {
 
     /// The owners CODEOWNERS gives `file`, if any.
     pub fn owners(&self, file: &Path) -> Vec<String> {
+        // git gives the root with symlinks resolved (on macOS /var is
+        // really /private/var), so resolve the file too.
+        let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
         let Ok(rel) = file.strip_prefix(&self.root) else {
             return Vec::new();
         };
