@@ -50,7 +50,7 @@ the 22 targets that include it.*
 
 | Command | Question it answers |
 | --- | --- |
-| `buildwhy measure` | How long does a clean build take, and what bounds it? Builds from scratch in `~/.cache/buildwhy`, away from your build directory. |
+| `buildwhy measure` | How long does a clean build take, and what bounds it? Builds from scratch in a separate directory next to your usual one. |
 | `buildwhy includes` | Which `#include` lines make the compiler read the most code, how much sooner the build would end without each, and who added it (git blame, CODEOWNERS). |
 | `buildwhy duplicates` | Which templates and inline functions get compiled again in many files, only for the linker to drop the copies. |
 | `buildwhy full --probe` | Where the time goes inside the slowest files (parsing, templates, code generation, debug info) and what precompiled headers would save. |
@@ -90,8 +90,10 @@ buildwhy measure --preset dev --includes --duplicates --html
 ```
 
 Use the name of your configure preset, or leave out `--preset` for CMake's
-defaults. The build goes to `~/.cache/buildwhy/measure-<project>`, and
-buildwhy prints the path at the end so you can delete it.
+defaults. With a preset the build goes next to the preset's build directory
+(`build/dev` becomes `build/dev-buildwhy`), otherwise to
+`~/.cache/buildwhy/measure-<project>`. buildwhy prints the path at the end so
+you can delete it.
 
 ## An example: fmt
 
@@ -264,15 +266,23 @@ buildwhy measure --preset dev --probe
 the `buildwhy record` launchers and `CMAKE_EXPORT_COMPILE_COMMANDS` as `-D`
 options, builds it from scratch with one job per core, and prints the report
 below. Your source tree, `CMakePresets.json` and usual build directory are not
-touched. The build goes to `~/.cache/buildwhy/measure-<project>` (or `--out
-<dir>`), and buildwhy prints the path at the end so you can delete it. It only
-ever empties a directory an earlier `measure` made. Without `--preset` it
+touched. The build goes next to the preset's build directory (`build/dev`
+becomes `build/dev-buildwhy`), or to `~/.cache/buildwhy/measure-<project>`
+when there is no preset or it has no `binaryDir`; `--out <dir>` picks another
+place. buildwhy prints the path at the end so you can delete it. It only ever
+empties a directory an earlier `measure` made. Without `--preset` it
 configures the source directory with CMake's defaults. `-j` sets the number of
 jobs, `--html` also writes the HTML page into the build directory, and
 anything after `--` goes to the configure step
-(`buildwhy measure --preset dev -- -DBUILD_TESTING=OFF`). The launchers
-replace one the preset sets, like ccache, so that every file is really
-compiled.
+(`buildwhy measure --preset dev -- -DBUILD_TESTING=OFF`).
+
+A launcher the project already sets (in the preset or in the environment) runs
+after `buildwhy record`, so a wrapper that runs the compiler in a container
+keeps working. A compiler cache like ccache is left out, so that every file is
+really compiled. Builds that run in a container usually see only the source
+tree, which is why the build directory goes next to your usual one; if the
+build can't find its directory there either, pass `--out` with a directory the
+container sees.
 
 If you'd rather use your own build, `buildwhy full` looks at the last build in
 the log and assumes it was a full one (it tells you when it wasn't). So build
