@@ -294,6 +294,13 @@ fixes are to forward-declare classes that a header only uses by pointer or
 reference, and to move includes that only the implementation needs into the
 .cpp files.
 
+It works with GCC and clang and needs `compile_commands.json`
+(`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, which doesn't change what gets built),
+or run it as part of a measured build: `buildwhy measure --preset dev
+--includes`. Generated headers have to exist, so build once first. Like
+`--probe`, it runs the build's compile commands, so only use it on a build
+you trust. `buildwhy html --includes` adds the same list to the HTML page.
+
 #### How much sooner the build ends
 
 Parse time is CPU time. With several jobs, what matters is whether the build
@@ -337,12 +344,25 @@ compile than the headers it was timed on. Read the column as a ranking and a
 rough size, not a promise. Savings of different lines don't add up, since
 after one fix other files may become the ones the build waits for.
 
-It works with GCC and clang and needs `compile_commands.json`
-(`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, which doesn't change what gets built),
-or run it as part of a measured build: `buildwhy measure --preset dev
---includes`. Generated headers have to exist, so build once first. Like
-`--probe`, it runs the build's compile commands, so only use it on a build
-you trust. `buildwhy html --includes` adds the same list to the HTML page.
+#### Who added them
+
+When the source directory is a git repository, each line also gets the
+commit that last changed it, from `git blame`: date, commit and author. For
+an include in several source files it is the most recent of them. If the
+repository has a CODEOWNERS file (at the top, in `.github/`, `docs/` or
+`.gitlab/`), the owners of the file are listed too. On fmt:
+
+```console
+  Where                         Header                    Added       Commit      Author
+  ----------------------------  ------------------------  ----------  ----------  ------------------
+  18 source files               test/gtest-extra.h        2022-09-29  ad91cab374  Vladislav Shchapov
+  include/fmt/os.h:11           include/fmt/format.h      2024-06-16  febd8ed5fe  Victor Zverovich
+  include/fmt/format.h:44       c++/13/cmath              2024-11-03  56ce41ef63  Victor Zverovich
+```
+
+So it is easy to see whether a cost is old or came in recently, and whom
+to ask about it. A line that was moved or reformatted shows that commit,
+not the one that first added it (`git log -L` follows it further back).
 
 ### Code the linker throws away
 
@@ -603,6 +623,9 @@ directory you would build yourself.
 | `src/rebuild.rs`, `timing.rs`, `headers.rs` | the why, time and headers reports |
 | `src/fullbuild.rs` | the full-build report and its suggestions |
 | `src/measure.rs` | `buildwhy measure`: a clean build in a separate directory |
+| `src/includes.rs` | `buildwhy includes`: the cost of each `#include` line |
+| `src/duplicates.rs` | `buildwhy duplicates`: copies of code the linker drops |
+| `src/blame.rs` | `git blame` and CODEOWNERS for the include lines |
 | `src/targets.rs`, `schedule.rs` | target graph, critical path and build replay |
 | `src/probe.rs`, `compdb.rs`, `settings.rs` | `--probe`, compile_commands.json, build settings |
 | `src/render.rs` | text and Markdown output |
