@@ -8,7 +8,8 @@
 //! reads CMake's makefiles (with the help of `makefile`) and `record` keeps
 //! build times. `trace` reads clang's -ftime-trace files. Files from the
 //! build dir are read with `files`. The three reports are in `rebuild`,
-//! `timing` and `headers`.
+//! `timing` and `headers`. `includes` ranks `#include` lines by the code
+//! they bring in.
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +23,7 @@ pub mod files;
 pub mod fullbuild;
 pub mod headers;
 pub mod html;
+pub mod includes;
 pub mod make;
 pub mod makefile;
 pub mod measure;
