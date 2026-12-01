@@ -208,6 +208,12 @@ ul.notes { margin: 0; padding-left: 20px; color: var(--muted); }
     <div id="includes"></div>
   </section>
 
+  <section class="panel" id="duplicates-panel" hidden>
+    <h2>Code the linker throws away</h2>
+    <p class="muted" id="duplicates-summary"></p>
+    <div id="duplicates"></div>
+  </section>
+
   <section class="panel">
     <h2>Dependency graph</h2>
     <div class="controls">
@@ -524,6 +530,48 @@ function includeSection() {
       el("div", { class: "value" },
         (line.wall_saving_ms != null ? "ends " + fmtMs(line.wall_saving_ms) + " sooner; parse " : "") +
         (line.ms != null ? fmtMs(line.ms) + ", " : "") + fmtBytes(line.bytes) + " in " + files(line.files))
+    );
+  }
+  box.append(grid);
+  for (const note of r.notes) box.append(el("p", { class: "muted" }, richText(note)));
+}
+
+// ------------------------------------------------------------- duplicates
+
+function duplicateSection() {
+  const r = data.duplicates;
+  if (!r) return;
+  document.getElementById("duplicates-panel").hidden = false;
+  const box = document.getElementById("duplicates");
+  if (r.error || !r.groups.length) {
+    box.append(el("p", { class: "muted" }, r.error || "No duplicated code found."));
+    return;
+  }
+  const share = 100 * r.duplicate_bytes / Math.max(r.defined_bytes, 1);
+  let text = fmtBytes(r.duplicate_bytes) + " of the " + fmtBytes(r.defined_bytes) + " in " +
+    plural(r.objects, "object file") + " (" + share.toFixed(0) + "%) are extra copies of templates" +
+    " and inline functions that the linker drops.";
+  if (r.ms != null) text += " Generating them took about " + fmtMs(r.ms) + " of CPU time.";
+  if (r.wall_saving_ms != null) {
+    text += " Without them the build would end about " + fmtMs(r.wall_saving_ms) + " sooner (replayed with " +
+      r.replay_jobs + " jobs). Fix: extern template in the header and one explicit instantiation in a" +
+      " .cpp file, or move a big inline function into a .cpp file.";
+  }
+  document.getElementById("duplicates-summary").textContent = text;
+
+  const value = g => g.wall_saving_ms != null ? g.wall_saving_ms : g.ms != null ? g.ms : g.duplicate_bytes;
+  const max = Math.max(...r.groups.map(value), 1);
+  const grid = el("div", { class: "bars" });
+  for (const g of r.groups) {
+    const kind = { class_template: "class template", function_template: "function template", inline: "inline" }[g.kind];
+    grid.append(
+      el("div", { title: g.example }, el("code", {}, ...breakablePath(g.name)), " ",
+        el("span", { class: "muted" }, kind + ", " + plural(g.instances, "instance"))),
+      el("div", { class: "bar", style: "width: " + (value(g) / max) * 100 + "%; background: var(--header)" }),
+      el("div", { class: "value" },
+        (g.wall_saving_ms != null ? "ends " + fmtMs(g.wall_saving_ms) + " sooner; " : "") +
+        (g.ms != null ? fmtMs(g.ms) + " CPU, " : "") + fmtBytes(g.duplicate_bytes) + ", up to " +
+        g.objects + " copies")
     );
   }
   box.append(grid);
@@ -1396,6 +1444,7 @@ timesNotice();
 adviceList();
 fullBuild();
 includeSection();
+duplicateSection();
 graph();
 rebuildList();
 timeline();

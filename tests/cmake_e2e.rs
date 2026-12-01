@@ -690,3 +690,48 @@ fn include_costs_need_compile_commands() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("CMAKE_EXPORT_COMPILE_COMMANDS"));
 }
+
+#[test]
+fn duplicate_code_in_object_files() {
+    let Some(p) = Project::with_make() else { return };
+    if !have("nm") {
+        return;
+    }
+    // main.cpp now calls the inline common() too, after a clean rebuild so
+    // the log holds a full build.
+    fs::write(
+        p.src.join("src/main.cpp"),
+        "#include \"common.h\"\nint a(); int b();\nint main() { return a() + b() + common(); }\n",
+    )
+    .unwrap();
+    sh(Command::new("make").arg("-C").arg(&p.build).arg("clean"));
+    fs::remove_file(p.build.join(".buildwhy_log")).unwrap();
+    p.build();
+    let r = json(&[
+        "duplicates",
+        "-C",
+        &p.b(),
+        "--format",
+        "json",
+        "--timed-files",
+        "1",
+    ]);
+    assert_eq!(r["objects"], 3, "{r:#}");
+    assert_eq!(r["failed"], 0, "{r:#}");
+    // Weak symbols look different in Mach-O, so only check them on Linux.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    // common() is inline and not inlined at -O0, so a.cpp and main.cpp
+    // both compile it.
+    let groups = r["groups"].as_array().unwrap();
+    let common = groups
+        .iter()
+        .find(|g| g["name"] == "common")
+        .expect("common() copied");
+    assert_eq!(common["kind"], "inline", "{r:#}");
+    assert_eq!(common["objects"], 2, "{r:#}");
+    assert!(common["duplicate_bytes"].as_u64().unwrap() > 0);
+    // The build log holds a full build, so there is a wall time.
+    assert!(r["replay_jobs"].as_u64().is_some(), "{r:#}");
+}

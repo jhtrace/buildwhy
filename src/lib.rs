@@ -9,7 +9,7 @@
 //! build times. `trace` reads clang's -ftime-trace files. Files from the
 //! build dir are read with `files`. The three reports are in `rebuild`,
 //! `timing` and `headers`. `includes` ranks `#include` lines by the code
-//! they bring in.
+//! they bring in, and `duplicates` finds code the linker throws away.
 
 #![forbid(unsafe_code)]
 
@@ -18,6 +18,7 @@ pub mod build_dir;
 pub mod build_log;
 pub mod compdb;
 pub mod deps;
+pub mod duplicates;
 pub mod explain;
 pub mod files;
 pub mod fullbuild;
