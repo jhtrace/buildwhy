@@ -771,3 +771,57 @@ fn include_lines_get_git_blame_and_owners() {
         .expect("common.h from the sources");
     assert_eq!(common["owners"], serde_json::json!(["@everyone"]), "{r:#}");
 }
+
+#[cfg(unix)]
+#[test]
+fn measure_next_to_the_preset_build_dir_and_keeps_its_wrapper() {
+    // Like a build that runs its compiler in a container through a
+    // launcher script: the script must still run, and the measuring build
+    // goes where the usual one goes (the container only sees that tree).
+    use std::os::unix::fs::PermissionsExt;
+    if !have("cmake") || !have("make") {
+        eprintln!("skipping: cmake and make are required");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("proj");
+    fs::create_dir_all(src.join("tools")).unwrap();
+    fs::write(
+        src.join("CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.16)\nproject(demo CXX)\nadd_executable(app main.cpp)\n",
+    )
+    .unwrap();
+    fs::write(src.join("main.cpp"), "int main() { return 0; }\n").unwrap();
+    let wrapper = src.join("tools/wrap.sh");
+    let seen = tmp.path().join("wrapped");
+    fs::write(
+        &wrapper,
+        format!("#!/bin/sh\necho \"$PWD\" >> '{}'\nexec \"$@\"\n", seen.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let presets = serde_json::json!({
+        "version": 3,
+        "configurePresets": [{
+            "name": "dev",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/build/dev",
+            "cacheVariables": { "CMAKE_CXX_COMPILER_LAUNCHER": "${sourceDir}/tools/wrap.sh" }
+        }]
+    });
+    fs::write(src.join("CMakePresets.json"), presets.to_string()).unwrap();
+
+    let run = Command::new(env!("CARGO_BIN_EXE_buildwhy"))
+        .args(["--preset", "dev", "measure", "--format", "json", "-j", "2"])
+        .current_dir(&src)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(report["steps"], 2, "{report:#}");
+    let out = fs::canonicalize(&src).unwrap().join("build/dev-buildwhy");
+    assert!(out.join(".buildwhy_log").is_file());
+    assert!(!src.join("build/dev").exists());
+    let wrapped = fs::read_to_string(&seen).unwrap();
+    assert!(wrapped.contains("dev-buildwhy"), "{wrapped}");
+}

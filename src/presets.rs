@@ -3,7 +3,7 @@
 //! CMakeUserPresets.json in the source directory.
 //!
 //! Only what is needed for that is read: configure presets and their
-//! `binaryDir`, `generator` and `environment`, build presets and their
+//! `binaryDir`, `generator`, `environment` and `cacheVariables`, build presets and their
 //! `configurePreset`, `inherits`, and `include`. Macros like `${sourceDir}`,
 //! `${presetName}` and `$env{NAME}` are expanded in `binaryDir`.
 
@@ -94,6 +94,47 @@ pub fn environment_vars(source_dir: &Path, name: &str) -> Result<Vec<(String, Op
         vars.push((key.clone(), value));
     }
     Ok(vars)
+}
+
+/// The value configure preset `name` gives cache variable `var` in its
+/// `cacheVariables` (its own, or the first it inherits that sets it), with
+/// macros expanded. `None` if no preset sets it.
+pub fn cache_variable(source_dir: &Path, name: &str, var: &str) -> Result<Option<String>, String> {
+    let source_dir =
+        std::fs::canonicalize(source_dir).map_err(|e| format!("{}: {e}", source_dir.display()))?;
+    let presets = load(&source_dir)?;
+    let configure = configure_preset_name(&presets, name)?;
+    let Some(value) = cache_value(&presets, &configure, var)? else {
+        return Ok(None);
+    };
+    // A value is a string, a bool, or {"type": ..., "value": ...}.
+    let text = match value.get("value").unwrap_or(value) {
+        Value::String(text) => text.clone(),
+        Value::Bool(true) => "TRUE".to_string(),
+        Value::Bool(false) => "FALSE".to_string(),
+        _ => return Ok(None),
+    };
+    let macros = macros(&presets, &source_dir, &configure)?;
+    expand(&text, &mut |kind, name| macros.value(kind, name)).map(Some)
+}
+
+/// The raw `cacheVariables` entry for `var`, looked up like CMake does: the
+/// preset itself, then each preset it inherits, in order.
+fn cache_value<'a>(presets: &'a Presets, name: &str, var: &str) -> Result<Option<&'a Value>, String> {
+    presets.step()?;
+    let Some(preset) = presets.configure.get(name) else {
+        return Err(format!("preset \"{name}\" is inherited but doesn't exist"));
+    };
+    if let Some(value) = preset.json["cacheVariables"].get(var) {
+        // `null` removes a value set by a parent.
+        return Ok((!value.is_null()).then_some(value));
+    }
+    for parent in parents(&preset.json) {
+        if let Some(value) = cache_value(presets, &parent, var)? {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
 }
 
 /// What the macros of configure preset `configure` expand to.
@@ -478,6 +519,31 @@ mod tests {
                 ("TOOLS".to_string(), Some(tools))
             ]
         );
+    }
+
+    #[test]
+    fn cache_variables() {
+        let (_tmp, src) = src();
+        write(
+            &src,
+            "CMakePresets.json",
+            r#"{"version": 3, "configurePresets": [
+                {"name": "base", "hidden": true, "cacheVariables": {
+                    "CMAKE_CXX_COMPILER_LAUNCHER": "${sourceDir}/tools/run-in-docker",
+                    "OPT": {"type": "BOOL", "value": "ON"},
+                    "GONE": "x"}},
+                {"name": "dev", "inherits": "base", "cacheVariables": {"GONE": null, "FLAG": true}}
+            ]}"#,
+        );
+        let get = |var: &str| cache_variable(&src, "dev", var).unwrap();
+        assert_eq!(
+            get("CMAKE_CXX_COMPILER_LAUNCHER"),
+            Some(format!("{}/tools/run-in-docker", src.display()))
+        );
+        assert_eq!(get("OPT").as_deref(), Some("ON"));
+        assert_eq!(get("FLAG").as_deref(), Some("TRUE"));
+        assert_eq!(get("GONE"), None);
+        assert_eq!(get("MISSING"), None);
     }
 
     #[test]
