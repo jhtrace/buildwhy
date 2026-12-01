@@ -514,9 +514,9 @@ fn time_samples(compiles: &[Compile], sizes: &[(usize, u64)], count: usize) -> V
         let (Some(full_ms), Some(parse_ms)) = (time(&c.dir, &full), time(&c.dir, &parse)) else {
             continue;
         };
-        if full_ms > parse_ms {
-            rates.push((full_ms - parse_ms) / bytes as f64);
-        }
+        // A tiny file can parse as slowly as it compiles; that's no time
+        // spent on code, not a failed sample.
+        rates.push((full_ms - parse_ms).max(0.0) / bytes as f64);
     }
     rates
 }
