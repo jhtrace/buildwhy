@@ -115,6 +115,7 @@ pub fn run(
     // Weak symbols of each object, and everything it defines.
     let read: Mutex<Vec<(usize, Vec<Symbol>, u64)>> = Mutex::new(Vec::new());
     let failed = AtomicUsize::new(0);
+    let not_elf = AtomicUsize::new(0);
     let next = AtomicUsize::new(0);
     let jobs = options.jobs.clamp(1, compiles.len().max(1));
     eprintln!(
@@ -127,7 +128,12 @@ pub fn run(
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(c) = compiles.get(i) else { break };
-                    match symbols(&build_dir.join(&c.output)) {
+                    let object = build_dir.join(&c.output);
+                    if object.is_file() && !is_elf(&object) {
+                        not_elf.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    match symbols(&object) {
                         Ok((weak, defined)) => {
                             let mut read = read.lock().unwrap_or_else(|e| e.into_inner());
                             read.push((i, weak, defined));
@@ -149,6 +155,15 @@ pub fn run(
         defined_bytes: read.iter().map(|(_, _, d)| d).sum(),
         ..DuplicateReport::default()
     };
+    let not_elf = not_elf.into_inner();
+    if not_elf > 0 {
+        report.notes.push(format!(
+            "{} not in ELF format (the object format on Linux and most other Unix \
+             systems), so they were skipped. Mach-O (macOS) and COFF (Windows) object files don't \
+             give symbol sizes the same way.",
+            plural(not_elf, "object file is", "object files are")
+        ));
+    }
     if report.failed > 0 {
         report.notes.push(format!(
             "Couldn't read the symbols of {}. They need `nm` on the PATH and a build that has \
@@ -321,10 +336,21 @@ impl GroupTotal {
 
 /// The weak symbols an object defines (the ones the linker deduplicates),
 /// and the total size of everything it defines.
+/// ELF object files start with 0x7f 'E' 'L' 'F'.
+fn is_elf(object: &Path) -> bool {
+    let mut magic = [0u8; 4];
+    std::fs::File::open(object)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic))
+        .is_ok_and(|()| magic == *b"\x7fELF")
+}
+
 fn symbols(object: &Path) -> Result<(Vec<Symbol>, u64), String> {
+    // An absolute path can't be taken for an option. (LLVM's nm doesn't
+    // accept `--` before file names.)
+    let object = std::path::absolute(object).map_err(|e| e.to_string())?;
     let output = Command::new("nm")
-        .args(["--defined-only", "-C", "-S", "--"])
-        .arg(object)
+        .args(["--defined-only", "-C", "-S"])
+        .arg(&object)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

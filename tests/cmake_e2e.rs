@@ -716,12 +716,14 @@ fn duplicate_code_in_object_files() {
         "--timed-files",
         "1",
     ]);
-    assert_eq!(r["objects"], 3, "{r:#}");
-    assert_eq!(r["failed"], 0, "{r:#}");
-    // Weak symbols look different in Mach-O, so only check them on Linux.
+    // Only ELF object files are read; macOS builds Mach-O.
     if !cfg!(target_os = "linux") {
+        assert_eq!(r["objects"], 0, "{r:#}");
+        assert!(r["notes"][0].as_str().unwrap().contains("ELF"), "{r:#}");
         return;
     }
+    assert_eq!(r["objects"], 3, "{r:#}");
+    assert_eq!(r["failed"], 0, "{r:#}");
     // common() is inline and not inlined at -O0, so a.cpp and main.cpp
     // both compile it.
     let groups = r["groups"].as_array().unwrap();
