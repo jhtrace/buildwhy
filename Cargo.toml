@@ -12,13 +12,16 @@ keywords = ["cmake", "build-time", "cpp", "ninja", "compile-time"]
 categories = ["command-line-utilities", "development-tools::build-utils", "development-tools::profiling"]
 # Leave the pictures and CI files out of the crate; crates.io shows the
 # README with its pictures taken from the repository.
-include = ["/src", "/tests", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/docs/*.md"]
+include = ["/src", "/tests", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/docs/*.md", "/build.rs", "/assets/buildwhy.ico"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tempfile = "3.27.0"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 strip = true

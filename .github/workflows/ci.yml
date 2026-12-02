@@ -35,6 +35,46 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  # Builds the release .exe and checks that its icon and version details
+  # made it in. The tests themselves don't run on Windows yet.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: cargo build --release --locked
+      - name: Check the icon and version details
+        shell: pwsh
+        run: |
+          $exe = "target/release/buildwhy.exe"
+          $info = (Get-Item $exe).VersionInfo
+          $info | Format-List ProductName, FileDescription, FileVersion, ProductVersion, CompanyName, LegalCopyright
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($info.ProductName -ne "buildwhy") { throw "no product name in $exe" }
+          if (-not $info.ProductVersion.StartsWith($version)) { throw "version $($info.ProductVersion) is not $version" }
+          # Count the icon groups (RT_GROUP_ICON, type 14) in the file.
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Res {
+              [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+              static extern IntPtr LoadLibraryEx(string file, IntPtr h, uint flags);
+              public delegate bool Proc(IntPtr h, IntPtr type, IntPtr name, IntPtr p);
+              [DllImport("kernel32.dll")]
+              static extern bool EnumResourceNames(IntPtr h, IntPtr type, Proc cb, IntPtr p);
+              public static int IconGroups(string file) {
+                  IntPtr h = LoadLibraryEx(file, IntPtr.Zero, 2);
+                  int n = 0;
+                  EnumResourceNames(h, (IntPtr)14, (a, b, c, d) => { n++; return true; }, IntPtr.Zero);
+                  return n;
+              }
+          }
+          "@
+          if ([Res]::IconGroups((Resolve-Path $exe).Path) -lt 1) { throw "no icon in $exe" }
+          & $exe --version
+
   audit:
     runs-on: ubuntu-latest
     steps:
