@@ -1,6 +1,6 @@
 [package]
 name = "buildwhy"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2024"
 rust-version = "1.88"
 description = "Find out why the clean build of your CMake project is slow and what to fix first. Make or Ninja, GCC or clang, no build changes."
