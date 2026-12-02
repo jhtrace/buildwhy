@@ -3,11 +3,16 @@ name = "buildwhy"
 version = "0.1.13"
 edition = "2024"
 rust-version = "1.88"
-description = "Explain why a CMake build (Ninja or Make) rebuilds, where the time goes, and which headers cost the most"
+description = "Find out why the clean build of your CMake project is slow and what to fix first. Make or Ninja, GCC or clang, no build changes."
+repository = "https://github.com/jhtrace/buildwhy"
+homepage = "https://github.com/jhtrace/buildwhy"
 license = "MIT"
 readme = "README.md"
-keywords = ["cmake", "ninja", "make", "build", "cpp"]
-categories = ["command-line-utilities", "development-tools::build-utils"]
+keywords = ["cmake", "build-time", "cpp", "ninja", "compile-time"]
+categories = ["command-line-utilities", "development-tools::build-utils", "development-tools::profiling"]
+# Leave the pictures and CI files out of the crate; crates.io shows the
+# README with its pictures taken from the repository.
+include = ["/src", "/tests", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/docs/*.md"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
