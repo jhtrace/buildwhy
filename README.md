@@ -64,6 +64,10 @@ CMake + Ninja or Make and GCC or clang.
 - [Example: fmt](docs/example-fmt.md), with real output and pictures
 - [How it works and limitations](docs/how-it-works.md)
 
+## Other tools
+
+By the same author: [pdbtop](https://github.com/jhtrace/pdbtop) shows where a running Windows program spends CPU and memory, by function and source line, and [crashwhy](https://github.com/jhtrace/crashwhy) opens a crash dump in the browser and shows why it crashed.
+
 ## License
 
 MIT
